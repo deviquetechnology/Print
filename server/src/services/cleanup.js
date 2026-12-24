@@ -5,7 +5,9 @@ const storage = require('./storage');
 
 async function deleteJobFiles(job) {
   let ok = true;
-  for (const f of job.files) {
+  const list = [...job.files];
+  if (job.payment?.screenshot?.publicId) list.push(job.payment.screenshot); // customer payment screenshot too
+  for (const f of list) {
     try {
       await storage.destroy(f);
     } catch (e) {

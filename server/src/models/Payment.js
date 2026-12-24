@@ -28,6 +28,9 @@ const paymentSchema = new mongoose.Schema(
     reviewedAt: Date,
     paidAt: Date,
     subscription: { type: mongoose.Schema.Types.ObjectId, ref: 'Subscription' },
+    // Set when the superadmin deletes the shop: the record is kept for accounts, personal data removed
+    shopDeleted: { type: Boolean, default: false },
+    shopLabel: { type: String, default: null },
   },
   { timestamps: true }
 );

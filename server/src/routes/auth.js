@@ -70,3 +70,4 @@ router.post('/change-password', authLimiter, requireAuth, validate(S.changePassw
 
 module.exports = router;
 module.exports.publicShop = publicShop;
+module.exports.uniqueSlug = uniqueSlug;

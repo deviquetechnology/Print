@@ -7,7 +7,9 @@ const { istDateString } = require('../utils/time');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
 const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, Setting } = require('../models');
-const { addSubscription, subscriptionStatus } = require('../services/subscription');
+const { addSubscription, adjustSubscription, subscriptionStatus } = require('../services/subscription');
+const { uniqueSlug } = require('./auth');
+const { deleteJobFiles } = require('../services/cleanup');
 const { completePayment } = require('../services/payments');
 const storage = require('../services/storage');
 
@@ -80,6 +82,66 @@ router.post('/shops/:id/extend', validate(S.extend), asyncHandler(async (req, re
     shopId: req.params.id, days: req.body.days, source: 'admin', note: req.body.note || `Manual extend ${req.body.days} days`, createdBy: req.user._id,
   });
   res.json({ subscription, status: subscriptionStatus(shop) });
+}));
+
+// Add (+N) or remove (-N) membership days. Removing never goes below now (then it is expired).
+router.post('/shops/:id/adjust', validate(S.adjustDays), asyncHandler(async (req, res) => {
+  if (!(await Shop.exists({ _id: req.params.id }))) throw new HttpError(404, 'Shop Not Found');
+  const r = await adjustSubscription({ shopId: req.params.id, days: req.body.days, note: req.body.note, createdBy: req.user._id });
+  res.json({ subscription: r.subscription, status: subscriptionStatus(r.shop) });
+}));
+
+// Superadmin adds a shop manually (owner login + shop, optional plan)
+router.post('/shops', validate(S.adminCreateShop), asyncHandler(async (req, res) => {
+  const { ownerName, shopName, email, phone, password, city, address, planId } = req.body;
+  if (await User.exists({ email })) throw new HttpError(409, 'Email Already Registered', 'EMAIL_TAKEN');
+  const plan = planId ? await Plan.findById(planId) : null;
+  if (planId && !plan) throw new HttpError(404, 'Plan Not Found');
+  const user = new User({ name: ownerName, email, phone, role: 'shopkeeper' });
+  await user.setPassword(password);
+  const shop = new Shop({ name: shopName, slug: await uniqueSlug(shopName), owner: user._id, phone, city, address });
+  user.shop = shop._id;
+  await user.save();
+  try {
+    await shop.save();
+  } catch (e) {
+    await User.deleteOne({ _id: user._id });
+    throw e;
+  }
+  let status = subscriptionStatus(shop);
+  if (plan) {
+    const r = await addSubscription({ shopId: shop._id, plan, days: plan.durationDays, source: 'admin', note: `Added by superadmin with plan: ${plan.name}`, createdBy: req.user._id });
+    status = subscriptionStatus(r.shop);
+  }
+  res.status(201).json({ shop: { _id: shop._id, name: shop.name, slug: shop.slug, subscription: status }, owner: { _id: user._id, email: user.email } });
+}));
+
+// Delete a shop account: shop, owner login, jobs + their files, QR image. Payment records are kept but anonymised.
+router.delete('/shops/:id', asyncHandler(async (req, res) => {
+  const shop = await Shop.findById(req.params.id);
+  if (!shop) throw new HttpError(404, 'Shop Not Found');
+  if (String(req.query.confirm || '') !== shop.slug) throw new HttpError(400, 'Confirmation Does Not Match The Shop Link', 'CONFIRM_MISMATCH');
+  const jobs = await Job.find({ shop: shop._id });
+  let fileErrors = 0;
+  for (const job of jobs) {
+    // eslint-disable-next-line no-await-in-loop
+    if (!job.filesDeleted || job.payment?.screenshot?.publicId) { const ok = await deleteJobFiles(job); if (!ok) fileErrors += 1; }
+  }
+  if (shop.pricing?.upiQr?.publicId) await storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...shop.pricing.upiQr.toObject() }).catch(() => { fileErrors += 1; });
+  const pays = await Payment.find({ shop: shop._id, 'screenshot.publicId': { $exists: true } });
+  for (const p of pays) {
+    // eslint-disable-next-line no-await-in-loop
+    await storage.destroy(p.screenshot).catch(() => { fileErrors += 1; });
+  }
+  const label = `Deleted Shop #${String(shop._id).slice(-6)}`;
+  const payRes = await Payment.updateMany({ shop: shop._id }, { $set: { shopDeleted: true, shopLabel: label }, $unset: { screenshot: 1 } });
+  const [jobsDel] = await Promise.all([
+    Job.deleteMany({ shop: shop._id }),
+    Subscription.deleteMany({ shop: shop._id }),
+    User.deleteMany({ $or: [{ _id: shop.owner }, { shop: shop._id }], role: 'shopkeeper' }),
+  ]);
+  await Shop.deleteOne({ _id: shop._id });
+  res.json({ ok: true, deleted: { jobs: jobsDel.deletedCount, paymentsKept: payRes.modifiedCount }, fileErrors });
 }));
 
 router.post('/shops/:id/assign-plan', validate(S.assignPlan), asyncHandler(async (req, res) => {

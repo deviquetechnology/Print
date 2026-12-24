@@ -68,7 +68,7 @@ export default function Payments() {
               {data.items.map((p) => (
                 <tr key={p._id}>
                   <td className="px-4 py-3 text-xs">{dateTime(p.createdAt)}</td>
-                  <td><Link to={`/admin/shops/${p.shop?._id}`} className="font-semibold text-brand-700 hover:underline">{p.shop?.name}</Link></td>
+                  <td>{p.shop ? <Link to={`/admin/shops/${p.shop._id}`} className="font-semibold text-brand-700 hover:underline">{p.shop.name}</Link> : <span className="text-ink-mute">{p.shopLabel || 'Deleted Shop'}</span>}</td>
                   <td>{p.planSnapshot?.name}</td>
                   <td className="uppercase">{p.method}</td>
                   <td><b>{inr(p.amount)}</b>{p.couponCode && <p className="text-xs text-emerald-600">{p.couponCode} (−{inr(p.discountAmount)})</p>}</td>

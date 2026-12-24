@@ -11,6 +11,7 @@ const DOC_TYPES = {
   '.webp': ['image/webp'],
   '.doc': ['application/msword', 'application/octet-stream'],
   '.docx': ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream'],
+  '.txt': ['text/plain'],
 };
 const IMAGE_TYPES = {
   '.jpg': ['image/jpeg'],
@@ -31,6 +32,7 @@ function magicOk(ext, buf) {
     case '.webp': return buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WEBP';
     case '.docx': return hex.startsWith('504b0304');
     case '.doc': return hex.startsWith('d0cf11e0a1b11ae1');
+    case '.txt': return !buf.subarray(0, 8192).includes(0); // plain text has no NUL bytes
     default: return false;
   }
 }

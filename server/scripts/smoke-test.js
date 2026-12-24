@@ -397,6 +397,261 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.ok(!pub.plans.some((p) => p._id === String(plan._id)));
     });
 
+    // ================= v2: pricing, customer payment, job edit, print settings, admin shop management =================
+    const { toOrigin } = require('../src/config/env');
+    const { PDFDocument } = require('pdf-lib');
+    const pdfDoc = await PDFDocument.create();
+    for (let i = 0; i < 3; i += 1) pdfDoc.addPage([595, 842]);
+    const PDF3 = Buffer.from(await pdfDoc.save()); // real 3 page A4 PDF
+    const sharma = await Shop.findOne({ slug: shop.slug });
+    let job3; let job4;
+
+    await step('PUBLIC_WEB_URL is reduced to its origin (no /printify path in QR)', async () => {
+      assert.equal(toOrigin('http://192.168.1.5:5173/printify/'), 'http://192.168.1.5:5173');
+      assert.equal(toOrigin('https://print.deviquetechnology.in/'), 'https://print.deviquetechnology.in');
+      const d = expect(await call('GET', '/shop/qr', { token: shopToken }), 200);
+      assert.match(d.url, /^http:\/\/localhost:5173\/s\/[a-z0-9-]+$/);
+    });
+
+    await step('shop settings: defaults need no setup (12pt, 1.5, normal, fit, auto), pricing off', async () => {
+      const d = expect(await call('GET', '/shop/settings', { token: shopToken }), 200);
+      assert.deepEqual(d.printDefaults, { fontSize: 12, lineHeight: 1.5, margin: 'normal', scale: 'fit', customScale: 100, orientation: 'auto' });
+      assert.equal(d.pricing.configured, false);
+      const pub = expect(await call('GET', `/public/shops/${shop.slug}`), 200);
+      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false });
+    });
+
+    await step('shop rate card + show price + UPI (validation: UPI needs id and rates) + UPI QR upload', async () => {
+      expect(await call('PUT', '/shop/pricing', { token: shopToken, body: { acceptUpi: true } }), 400);
+      expect(await call('PUT', '/shop/pricing', { token: shopToken, body: { upiId: 'not-a-upi' } }), 400);
+      const d = expect(await call('PUT', '/shop/pricing', { token: shopToken, body: {
+        showPrice: true, acceptUpi: true, mode: 'simple', upiId: 'sharma@okicici', upiPayeeName: 'Sharma Xerox',
+        rates: { A4: { bwSingle: 2, bwDouble: 1.5, colorSingle: 10, colorDouble: 8 } }, otherSizeExtra: 3,
+      } }), 200);
+      assert.equal(d.pricing.configured, true);
+      assert.equal(d.pricing.rates.A4.bwDouble, 1.5);
+      const fd = new FormData();
+      fd.append('qr', new Blob([PNG], { type: 'image/png' }), 'my-upi.png');
+      const q = expect(await call('POST', '/shop/pricing/upi-qr', { token: shopToken, form: fd }), 200);
+      assert.ok(q.pricing.upiQr.url);
+      const pub = expect(await call('GET', `/public/shops/${shop.slug}`), 200);
+      assert.equal(pub.pricing.showPrice, true);
+      assert.equal(pub.pricing.acceptUpi, true);
+      assert.equal(pub.pricing.rates.A4.colorSingle, 10);
+      assert.equal(pub.pricing.otherSizeExtra, 3);
+      assert.equal(pub.pricing.upiId, undefined); // UPI id only shown with a job to pay
+    });
+
+    await step('upload: server counts PDF pages + prices (client amount ignored); bad page range rejected', async () => {
+      const bad = new FormData();
+      bad.append('files', new Blob([PDF3], { type: 'application/pdf' }), 'three.pdf');
+      bad.append('options', JSON.stringify([{ pageRange: '5-6' }]));
+      const r = expect(await call('POST', `/public/shops/${shop.slug}/jobs`, { form: bad }), 400);
+      assert.match(r.error, /3 Pages/);
+      const fd = new FormData();
+      fd.append('files', new Blob([PDF3], { type: 'application/pdf' }), 'three.pdf');
+      fd.append('files', new Blob([PNG], { type: 'image/png' }), 'photo.png');
+      fd.append('options', JSON.stringify([
+        { copies: 2, color: 'bw', sides: 'single', pageRange: '1-2', paperSize: 'A4', price: 0 },
+        { copies: 1, color: 'color', sides: 'single', paperSize: 'A3' },
+      ]));
+      fd.append('amount', '1');
+      const d = expect(await call('POST', `/public/shops/${shop.slug}/jobs`, { form: fd }), 201);
+      // 2 pages x 2 copies x ₹2 + 1 page x 1 x (₹10 + ₹3 A3 extra) = 8 + 13
+      assert.equal(d.amount, 21);
+      assert.equal(d.pricePartial, false);
+      assert.deepEqual(d.breakdown.map((b) => [b.pages, b.copies, b.price]), [[2, 2, 8], [1, 1, 13]]);
+      assert.equal(d.payment.status, 'unpaid');
+      assert.equal(d.payment.online, true);
+      job3 = d;
+    });
+
+    await step('customer pay screen: UPI deep link + QR from the same link + shop QR', async () => {
+      const st = expect(await call('GET', `/public/jobs/${job3.jobId}?key=${job3.accessKey}`), 200);
+      assert.equal(st.payment.upi.link, `upi://pay?pa=sharma@okicici&pn=Sharma%20Xerox&am=21.00&cu=INR&tn=Token${job3.token}`);
+      assert.ok(st.payment.upi.qrDataUrl.startsWith('data:image/png;base64,'));
+      assert.ok(st.payment.upi.shopQrUrl);
+      const qrImg = await fetch(base.replace('/api', '') + st.payment.upi.shopQrUrl);
+      assert.equal(qrImg.status, 200); // dev media route serves the shop's own UPI QR
+    });
+
+    await step('customer "I Have Paid": UTR + screenshot -> Customer Says Paid; shop verifies; duplicate UTR blocked', async () => {
+      const bad = new FormData(); bad.append('key', job3.accessKey); bad.append('method', 'upi'); bad.append('utr', '12');
+      expect(await call('POST', `/public/jobs/${job3.jobId}/payment`, { form: bad }), 400);
+      const wrong = new FormData(); wrong.append('key', '0'.repeat(32)); wrong.append('method', 'upi'); wrong.append('utr', '998877665544');
+      expect(await call('POST', `/public/jobs/${job3.jobId}/payment`, { form: wrong }), 404);
+      const fd = new FormData();
+      fd.append('key', job3.accessKey); fd.append('method', 'upi'); fd.append('utr', '998877665544');
+      fd.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'paid.png');
+      const d = expect(await call('POST', `/public/jobs/${job3.jobId}/payment`, { form: fd }), 200);
+      assert.equal(d.payment.status, 'claimed');
+      const list = expect(await call('GET', '/shop/jobs', { token: shopToken }), 200);
+      const j = list.jobs.find((x) => x._id === job3.jobId);
+      assert.equal(j.amount, 21);
+      assert.equal(j.payment.status, 'claimed');
+      assert.equal(j.payment.utr, '998877665544');
+      assert.equal(j.payment.hasScreenshot, true);
+      assert.equal(j.files[0].pages, 2);
+      assert.equal(j.files[0].totalPages, 3);
+      const img = expect(await call('GET', `/shop/jobs/${job3.jobId}/payment-screenshot`, { token: shopToken }), 200);
+      assert.ok(Buffer.compare(img, PNG) === 0);
+      const s0 = expect(await call('GET', '/shop/stats', { token: shopToken }), 200);
+      assert.equal(s0.earningsToday, 0);
+      assert.equal(s0.dueToday, 21);
+      const v = expect(await call('PATCH', `/shop/jobs/${job3.jobId}/payment`, { token: shopToken, body: { status: 'verified' } }), 200);
+      assert.equal(v.job.payment.status, 'verified');
+      const s1 = expect(await call('GET', '/shop/stats', { token: shopToken }), 200);
+      assert.equal(s1.earningsToday, 21);
+      const again = new FormData(); again.append('key', job3.accessKey); again.append('method', 'shop');
+      expect(await call('POST', `/public/jobs/${job3.jobId}/payment`, { form: again }), 409); // already verified
+    });
+
+    await step('Word/.txt job: .txt estimated, .doc "price at shop" (partial) -> no online pay, Pay At Shop works', async () => {
+      const DOC = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(64)]);
+      const fd = new FormData();
+      fd.append('files', new Blob([Buffer.from('Hello\nWorld\n'.repeat(60))], { type: 'text/plain' }), 'notes.txt');
+      fd.append('files', new Blob([DOC], { type: 'application/msword' }), 'letter.doc');
+      const d = expect(await call('POST', `/public/shops/${shop.slug}/jobs`, { form: fd }), 201);
+      assert.equal(d.pricePartial, true);
+      assert.equal(d.breakdown[0].pagesEstimated, true);
+      assert.equal(d.breakdown[0].pages, 3); // 120 lines / 50 per page
+      assert.equal(d.breakdown[1].price, null);
+      assert.equal(d.amount, 6);
+      assert.equal(d.payment.online, false);
+      const up = new FormData(); up.append('key', d.accessKey); up.append('method', 'upi'); up.append('utr', '111122223333');
+      expect(await call('POST', `/public/jobs/${d.jobId}/payment`, { form: up }), 400);
+      const fd2 = new FormData(); fd2.append('key', d.accessKey); fd2.append('method', 'shop');
+      const p = expect(await call('POST', `/public/jobs/${d.jobId}/payment`, { form: fd2 }), 200);
+      assert.equal(p.payment.status, 'at_shop');
+      job4 = d;
+    });
+
+    await step('shopkeeper edits a file (copies, colour, sides, range, paper, font) -> price recalculated on server', async () => {
+      const j = (expect(await call('GET', `/shop/jobs/${job3.jobId}`, { token: shopToken }), 200)).job;
+      const f = j.files[0];
+      expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: shopToken, body: { options: { pageRange: '7' } } }), 400);
+      const e = expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: shopToken, body: {
+        options: { copies: 3, color: 'color', sides: 'double', pageRange: '', paperSize: 'A4' },
+        printSettings: { fontSize: 14, lineHeight: 2, orientation: 'landscape', margin: null },
+      } }), 200);
+      // 3 pages x 3 copies x ₹8 colour double = 72 + photo 13
+      assert.equal(e.job.files[0].price, 72);
+      assert.equal(e.job.amount, 85);
+      assert.equal(e.priceChanged, true);
+      assert.equal(e.job.files[0].print.fontSize, 14);
+      assert.equal(e.job.files[0].print.orientation, 'landscape');
+      assert.equal(e.job.files[0].print.margin, 'normal'); // null -> shop default
+      const other = expect(await call('POST', '/auth/login', { body: { email: 'other@example.com', password: 'Shop@1234' } }), 200);
+      expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: other.token, body: { options: { copies: 1 } } }), 404);
+      expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: shopToken, body: { options: { copies: 0 } } }), 400);
+    });
+
+    await step('Default Print Settings change applies to files without an override', async () => {
+      expect(await call('PUT', '/shop/print-defaults', { token: shopToken, body: { fontSize: 99 } }), 400);
+      const d = expect(await call('PUT', '/shop/print-defaults', { token: shopToken, body: { fontSize: 11, scale: 'custom', customScale: 90, margin: 'narrow' } }), 200);
+      assert.equal(d.printDefaults.customScale, 90);
+      const j = (expect(await call('GET', `/shop/jobs/${job3.jobId}`, { token: shopToken }), 200)).job;
+      assert.equal(j.files[0].print.fontSize, 14); // override kept
+      assert.equal(j.files[0].print.margin, 'narrow'); // from new default
+      assert.equal(j.files[1].print.fontSize, 11);
+      assert.equal(j.files[1].print.scale, 'custom');
+    });
+
+    await step('per-size rate card mode (A3 own rate, A5 uses A4)', async () => {
+      expect(await call('PUT', '/shop/pricing', { token: shopToken, body: { mode: 'perSize', rates: { A3: { bwSingle: 5 } } } }), 200);
+      const fd = new FormData();
+      fd.append('files', new Blob([PDF3], { type: 'application/pdf' }), 'a3.pdf');
+      fd.append('files', new Blob([PDF3], { type: 'application/pdf' }), 'a5.pdf');
+      fd.append('options', JSON.stringify([{ paperSize: 'A3' }, { paperSize: 'A5' }]));
+      const d = expect(await call('POST', `/public/shops/${shop.slug}/jobs`, { form: fd }), 201);
+      assert.deepEqual(d.breakdown.map((b) => b.price), [15, 6]);
+      const dup = new FormData(); dup.append('key', d.accessKey); dup.append('method', 'upi'); dup.append('utr', '998877665544');
+      expect(await call('POST', `/public/jobs/${d.jobId}/payment`, { form: dup }), 409); // UTR already used on another order
+      expect(await call('PUT', '/shop/pricing', { token: shopToken, body: { mode: 'simple' } }), 200);
+    });
+
+    let newShop; let newShopToken;
+    await step('superadmin Add Shop manually with a plan (owner can log in); duplicate email blocked', async () => {
+      const yearly = (expect(await call('GET', '/admin/plans', { token: admin }), 200)).plans.find((p) => p.name === 'Yearly');
+      expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Ravi', shopName: 'Ravi Photostat', email: 'ramesh@example.com', password: 'Shop@1234' } }), 409);
+      expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Ravi', shopName: 'Ravi Photostat', email: 'ravi@example.com', password: 'weak' } }), 400);
+      const d = expect(await call('POST', '/admin/shops', { token: admin, body: {
+        ownerName: 'Ravi Kumar', shopName: 'Ravi Photostat', email: 'ravi@example.com', phone: '9876501234', password: 'Shop@1234', city: 'Hisar', planId: yearly._id,
+      } }), 201);
+      newShop = d.shop;
+      assert.equal(newShop.slug, 'ravi-photostat');
+      assert.equal(newShop.subscription.active, true);
+      assert.equal(days(newShop.subscription.endsAt), 365);
+      const l = expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@1234', role: 'shopkeeper' } }), 200);
+      newShopToken = l.token;
+      const noPlan = expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Neha', shopName: 'Neha Prints', email: 'neha@example.com', password: 'Shop@1234' } }), 201);
+      assert.equal(noPlan.shop.subscription.active, false);
+    });
+
+    await step('superadmin increase / decrease membership days (decrease stops at now -> expired)', async () => {
+      const up = expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: 10 } }), 200);
+      assert.equal(days(up.status.endsAt), 375);
+      const down = expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: -5 } }), 200);
+      assert.equal(days(down.status.endsAt), 370);
+      const over = expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: -1000 } }), 200);
+      assert.equal(over.status.active, false);
+      assert.ok(Math.abs(new Date(over.status.endsAt) - Date.now()) < 60000, 'end date is now, never in the past');
+      const again = expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: -3 } }), 200);
+      assert.equal(again.status.active, false);
+      assert.ok(new Date(again.status.endsAt) >= new Date(over.status.endsAt));
+      expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: 0 } }), 400);
+      const r = await call('GET', '/shop/jobs', { token: newShopToken });
+      assert.equal(r.data.code, 'SUBSCRIPTION_EXPIRED');
+      expect(await call('POST', `/admin/shops/${newShop._id}/adjust`, { token: admin, body: { days: 30 } }), 200);
+    });
+
+    await step('superadmin delete shop: confirm required; shop, user, jobs, files gone; payments kept + anonymised', async () => {
+      // give the shop a job with a payment screenshot + a subscription UPI payment with screenshot
+      expect(await call('PUT', '/shop/pricing', { token: newShopToken, body: { showPrice: true, acceptUpi: true, upiId: 'ravi@ybl', rates: { A4: { bwSingle: 1 } } } }), 200);
+      const fd = new FormData();
+      fd.append('files', new Blob([PDF3], { type: 'application/pdf' }), 'x.pdf');
+      const j = expect(await call('POST', `/public/shops/${newShop.slug}/jobs`, { form: fd }), 201);
+      const pay = new FormData(); pay.append('key', j.accessKey); pay.append('method', 'upi'); pay.append('utr', '555566667777');
+      pay.append('screenshot', new Blob([PNG], { type: 'image/png' }), 's.png');
+      expect(await call('POST', `/public/jobs/${j.jobId}/payment`, { form: pay }), 200);
+      const sub = new FormData(); sub.append('screenshot', new Blob([PNG], { type: 'image/png' }), 'p.png');
+      const yearly = (expect(await call('GET', '/admin/plans', { token: admin }), 200)).plans.find((p) => p.name === 'Yearly');
+      sub.append('planId', yearly._id); sub.append('utr', 'RAVIUTR12345');
+      const sp = expect(await call('POST', '/billing/upi', { token: newShopToken, form: sub }), 201);
+      const jobDoc = await Job.findById(j.jobId);
+      const ids = [...jobDoc.files.map((f) => f.publicId), jobDoc.payment.screenshot.publicId];
+      const mem = storage.getDriver()._mem;
+      ids.forEach((id) => assert.ok(mem.has(id)));
+
+      expect(await call('DELETE', `/admin/shops/${newShop._id}?confirm=wrong`, { token: admin }), 400);
+      const d = expect(await call('DELETE', `/admin/shops/${newShop._id}?confirm=${newShop.slug}`, { token: admin }), 200);
+      assert.equal(d.deleted.jobs, 1);
+      assert.equal(d.deleted.paymentsKept, 1);
+      ids.forEach((id) => assert.equal(mem.has(id), false, 'file deleted from storage'));
+      expect(await call('GET', `/admin/shops/${newShop._id}`, { token: admin }), 404);
+      expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@1234' } }), 401);
+      expect(await call('GET', `/public/shops/${newShop.slug}`), 404);
+      const { Payment, User } = require('../src/models');
+      const p = await Payment.findById(sp.payment.id);
+      assert.equal(p.shopDeleted, true);
+      assert.match(p.shopLabel, /^Deleted Shop #/);
+      assert.equal(p.screenshot?.publicId, undefined);
+      assert.equal(await User.countDocuments({ email: 'ravi@example.com' }), 0);
+      const h = expect(await call('GET', '/admin/payments', { token: admin }), 200);
+      assert.ok(h.items.some((x) => x.shopDeleted));
+    });
+
+    await step('expiry cleanup also deletes customer payment screenshots', async () => {
+      const jobDoc = await Job.findById(job3.jobId);
+      const shotId = jobDoc.payment.screenshot.publicId;
+      assert.ok(storage.getDriver()._mem.has(shotId));
+      await Job.updateOne({ _id: jobDoc._id }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
+      await cleanupExpiredJobs();
+      assert.equal(storage.getDriver()._mem.has(shotId), false);
+      expect(await call('GET', `/shop/jobs/${job3.jobId}/payment-screenshot`, { token: shopToken }), 404);
+      void sharma; void job4;
+    });
+
     console.log(`\nAll ${passed} smoke steps passed ✅`);
   } catch {
     console.log(`\n${passed} steps passed before failure ❌`);

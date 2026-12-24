@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud } from 'lucide-react';
-import { api, API_BASE } from '../lib/api';
-import { bytes, fileKind } from '../lib/format';
+import { FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode } from 'lucide-react';
+import { api, API_BASE, assetUrl } from '../lib/api';
+import { bytes, fileKind, inr } from '../lib/format';
+import { countFilePages, pagesInRange, rateFor, round2, upiApps } from '../lib/pricing';
 import Spinner from '../components/Spinner';
 
 const DEFAULT_OPTS = { copies: 1, color: 'bw', sides: 'single', pageRange: '', paperSize: 'A4' };
-const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,application/pdf,image/*';
+const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt,application/pdf,image/*,text/plain';
 const RETENTION = [1, 6, 12, 24];
 
 function Seg({ value, onChange, options }) {
@@ -27,8 +28,18 @@ function FileIcon({ file }) {
   return <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${k === 'pdf' ? 'bg-red-50 text-red-500' : k === 'image' ? 'bg-emerald-50 text-emerald-600' : 'bg-brand-50 text-brand-600'}`}><Icon size={20} /></div>;
 }
 
-function FileCard({ item, onChange, onRemove, index }) {
+/** Live estimate for one file (display only; the server recalculates) */
+function estimate(item, pricing) {
+  const info = item.pages;
+  if (!pricing?.showPrice || !info || info.loading) return { pages: null, price: null, loading: !!info?.loading };
+  const pages = pagesInRange(info.totalPages, item.options.pageRange);
+  if (pages === null) return { pages: null, price: null };
+  return { pages, estimated: info.estimated, price: round2(pages * item.options.copies * rateFor(pricing, item.options)), rate: rateFor(pricing, item.options) };
+}
+
+function FileCard({ item, onChange, onRemove, index, pricing }) {
   const o = item.options;
+  const est = estimate(item, pricing);
   const set = (patch) => onChange({ ...item, options: { ...o, ...patch } });
   return (
     <motion.div layout initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96 }} className="card p-4">
@@ -36,7 +47,10 @@ function FileCard({ item, onChange, onRemove, index }) {
         <FileIcon file={item.file} />
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm font-semibold">{index + 1}. {item.file.name}</p>
-          <p className="text-xs text-ink-mute">{bytes(item.file.size)}</p>
+          <p className="text-xs text-ink-mute">
+            {bytes(item.file.size)}
+            {item.pages?.totalPages ? ` · ${item.pages.totalPages}${item.pages.estimated ? '~' : ''} Page${item.pages.totalPages > 1 ? 's' : ''}` : ''}
+          </p>
         </div>
         <button type="button" onClick={onRemove} className="rounded-lg p-2 text-ink-mute hover:bg-red-50 hover:text-red-500" aria-label="Remove"><Trash2 size={17} /></button>
       </div>
@@ -65,8 +79,122 @@ function FileCard({ item, onChange, onRemove, index }) {
             </select>
           </div>
         </div>
+        {pricing?.showPrice && (
+          <div className="flex items-center justify-between rounded-xl bg-brand-50/70 px-3 py-2 text-sm">
+            {est.loading ? <span className="text-ink-mute">Counting Pages…</span> : est.price === null
+              ? <span className="text-ink-soft">Price Confirmed At Shop</span>
+              : <span className="text-ink-soft">{est.pages}{est.estimated ? '~' : ''} Page{est.pages > 1 ? 's' : ''} × {o.copies} × {inr(est.rate)}</span>}
+            {est.price !== null && <span className="font-bold text-brand-700">{inr(est.price)}</span>}
+          </div>
+        )}
       </div>
     </motion.div>
+  );
+}
+
+const isMobile = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (window.matchMedia?.('(pointer: coarse)').matches && window.innerWidth < 900);
+
+/** Pay ₹X: UPI app buttons on phones, QR on desktop, then "I Have Paid" (UTR) or "Pay At Shop" */
+function PayPanel({ order, data, onUpdate }) {
+  const [utr, setUtr] = useState('');
+  const [shot, setShot] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [showForm, setShowForm] = useState(false);
+  const pay = data.payment || {};
+  const amount = data.amount;
+  const mobile = isMobile();
+
+  const send = async (method) => {
+    if (method === 'upi' && !/^[A-Za-z0-9]{6,30}$/.test(utr.trim())) return toast.error('Enter The 12 Digit UTR / Transaction Id From Your UPI App');
+    const fd = new FormData();
+    fd.append('key', order.accessKey);
+    fd.append('method', method);
+    if (method === 'upi') fd.append('utr', utr.trim());
+    if (method === 'upi' && shot) fd.append('screenshot', shot);
+    setBusy(true);
+    try {
+      await api(`/public/jobs/${order.jobId}/payment`, { method: 'POST', form: fd });
+      toast.success(method === 'upi' ? 'Thanks! Shop Will Verify Your Payment' : 'OK, Pay At The Counter');
+      onUpdate();
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+    return null;
+  };
+
+  if (pay.status === 'verified') {
+    return <div className="card flex items-center gap-3 p-5 text-left"><BadgeCheck className="shrink-0 text-emerald-500" size={30} /><div><p className="font-bold">Payment Verified · {inr(amount)}</p><p className="text-sm text-ink-soft">Thank You! The Shop Has Received Your Payment.</p></div></div>;
+  }
+  if (pay.status === 'claimed') {
+    return <div className="card flex items-center gap-3 p-5 text-left"><Clock className="shrink-0 text-amber-500" size={30} /><div><p className="font-bold">Payment Sent · {inr(amount)}</p><p className="text-sm text-ink-soft">UTR {pay.utr} · Waiting For The Shop To Verify.</p></div></div>;
+  }
+  if (!pay.online) {
+    if (!(amount > 0) || !data.showPrice) return null;
+    return (
+      <div className="card p-5 text-left">
+        <p className="flex items-center gap-2 font-bold"><Wallet size={18} className="text-brand-600" /> Total {inr(amount)}{data.pricePartial ? ' + Word Files' : ''}</p>
+        <p className="text-sm text-ink-soft">Please Pay At The Counter{data.pricePartial ? '. Word File Price Is Confirmed At The Shop.' : '.'}</p>
+      </div>
+    );
+  }
+  const apps = upiApps(pay.upi);
+  return (
+    <div className="card p-5 text-left" id="pay">
+      <div className="flex items-center justify-between">
+        <h3 className="text-lg font-bold">Pay {inr(amount)}</h3>
+        {pay.status === 'at_shop' && <span className="chip bg-brand-50 text-brand-700">Paying At Shop</span>}
+      </div>
+      <p className="text-sm text-ink-soft">To {pay.upi.pn} · {pay.upi.pa}</p>
+
+      {mobile ? (
+        <div className="mt-4 grid gap-2">
+          {apps.map((a) => (
+            <a key={a.id} href={a.href} className={a.primary ? 'btn-primary btn-lg w-full' : 'btn-outline w-full'}>
+              {a.primary ? <Smartphone size={18} /> : null} {a.label}
+            </a>
+          ))}
+          <p className="text-center text-xs text-ink-mute">Amount And Note (Token{order.token}) Are Filled Automatically.</p>
+        </div>
+      ) : (
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div className="text-center">
+            {pay.upi.qrDataUrl ? <img src={pay.upi.qrDataUrl} alt="UPI QR" className="mx-auto h-44 w-44 rounded-xl border border-slate-100" /> : <QrCode className="mx-auto text-brand-200" size={120} />}
+            <p className="mt-1 text-xs font-semibold text-ink-soft">Scan With Any UPI App · {inr(amount)}</p>
+          </div>
+          {pay.upi.shopQrUrl && (
+            <div className="text-center">
+              <img src={assetUrl(pay.upi.shopQrUrl)} alt="Shop UPI QR" className="mx-auto h-44 w-44 rounded-xl border border-slate-100 object-contain" />
+              <p className="mt-1 text-xs font-semibold text-ink-soft">Shop QR (Enter {inr(amount)})</p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {!showForm ? (
+        <div className="mt-4 grid grid-cols-2 gap-2">
+          <button type="button" className="btn-soft" onClick={() => setShowForm(true)}><BadgeCheck size={16} /> I Have Paid</button>
+          <button type="button" className="btn-outline" disabled={busy || pay.status === 'at_shop'} onClick={() => send('shop')}><Wallet size={16} /> Pay At Shop</button>
+        </div>
+      ) : (
+        <div className="mt-4 space-y-3 rounded-2xl bg-slate-50 p-4">
+          <div>
+            <label className="label">UTR / Transaction Id</label>
+            <input className="input font-mono" inputMode="numeric" maxLength={30} placeholder="12 Digit UTR From Your UPI App" value={utr} onChange={(e) => setUtr(e.target.value.replace(/[^A-Za-z0-9]/g, ''))} />
+          </div>
+          <div>
+            <label className="label">Payment Screenshot (Optional)</label>
+            <input type="file" accept="image/png,image/jpeg,image/webp" className="block w-full text-sm" onChange={(e) => setShot(e.target.files?.[0] || null)} />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" className="btn-outline" onClick={() => setShowForm(false)}>Back</button>
+            <button type="button" className="btn-primary" disabled={busy} onClick={() => send('upi')}>{busy ? 'Sending…' : 'Submit'}</button>
+          </div>
+        </div>
+      )}
+      <p className="mt-3 text-[11px] text-ink-mute">Payment Goes Directly To The Shop. The Shop Verifies It — Online Payments Are Not Auto Confirmed.</p>
+    </div>
   );
 }
 
@@ -87,14 +215,16 @@ function uploadWithProgress(url, form, onProgress) {
 }
 
 function Success({ order, onNew }) {
-  const [status, setStatus] = useState('pending');
+  const [data, setData] = useState(order);
+  const [tick, setTick] = useState(0);
+  const status = data.status || 'pending';
   useEffect(() => {
     let alive = true;
-    const poll = () => api(`/public/jobs/${order.jobId}?key=${order.accessKey}`).then((d) => alive && setStatus(d.status)).catch(() => {});
+    const poll = () => api(`/public/jobs/${order.jobId}?key=${order.accessKey}`).then((d) => alive && setData((x) => ({ ...x, ...d }))).catch(() => {});
     poll();
     const t = setInterval(poll, 10000);
     return () => { alive = false; clearInterval(t); };
-  }, [order]);
+  }, [order, tick]);
   const label = { pending: 'Waiting For Print', printed: 'Printed', done: 'Completed', expired: 'Expired', deleted: 'Removed By Shop' }[status] || status;
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="card p-7 text-center">
@@ -109,6 +239,18 @@ function Success({ order, onNew }) {
         <span className="chip bg-brand-50 text-brand-700">{label}</span>
         <span className="chip bg-slate-100 text-ink-soft"><Clock size={12} /> Auto Delete: {new Date(order.expiresAt).toLocaleString('en-IN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</span>
       </div>
+      {data.showPrice && data.breakdown?.length > 0 && (
+        <div className="mx-auto mt-5 max-w-xs space-y-1 text-left text-sm">
+          {data.breakdown.map((b, i) => (
+            <div key={i} className="flex justify-between gap-3 text-ink-soft">
+              <span className="truncate">{b.name}{b.pages ? ` · ${b.pages}${b.pagesEstimated ? '~' : ''}p × ${b.copies}` : ''}</span>
+              <span className="shrink-0 font-semibold text-ink">{b.price === null ? 'At Shop' : inr(b.price)}</span>
+            </div>
+          ))}
+          <div className="flex justify-between border-t border-slate-100 pt-1 font-bold"><span>Total</span><span>{inr(data.amount)}{data.pricePartial ? ' +' : ''}</span></div>
+        </div>
+      )}
+      <div className="mt-5"><PayPanel order={order} data={data} onUpdate={() => setTick((n) => n + 1)} /></div>
       <button type="button" className="btn-soft mt-6 w-full" onClick={onNew}>Upload More Files</button>
     </motion.div>
   );
@@ -139,11 +281,19 @@ export default function UploadPage() {
     for (const f of arr) {
       if (next.length >= maxFiles) { toast.error(`Max ${maxFiles} Files`); break; }
       if (f.size > maxMb * 1048576) { toast.error(`${f.name} Is Bigger Than ${maxMb} MB`); continue; }
-      if (!/\.(pdf|jpe?g|png|webp|docx?)$/i.test(f.name)) { toast.error(`${f.name}: Only PDF, Photo Or Word`); continue; }
-      next.push({ id: `${f.name}-${f.size}-${Math.random()}`, file: f, options: { ...(next[0]?.options || DEFAULT_OPTS) } });
+      if (!/\.(pdf|jpe?g|png|webp|docx?|txt)$/i.test(f.name)) { toast.error(`${f.name}: Only PDF, Photo, Word Or Text`); continue; }
+      const id = `${f.name}-${f.size}-${Math.random()}`;
+      next.push({ id, file: f, options: { ...(next[0]?.options || DEFAULT_OPTS) }, pages: { loading: true } });
+      // count pages in the browser for the live price (the server counts again)
+      countFilePages(f).then((pages) => setItems((list) => list.map((x) => (x.id === id ? { ...x, pages } : x))));
     }
     setItems(next);
   };
+  const pricing = info?.pricing;
+  const estimates = items.map((it) => estimate(it, pricing));
+  const knownTotal = round2(estimates.reduce((sum, e) => sum + (e.price || 0), 0));
+  const unknown = estimates.some((e) => e.price === null && !e.loading);
+  const counting = estimates.some((e) => e.loading);
 
   const submit = async (e) => {
     e.preventDefault();
@@ -201,7 +351,7 @@ export default function UploadPage() {
           <form onSubmit={submit} className="space-y-4">
             <div className="card p-5">
               <h2 className="font-bold">Upload Your Files</h2>
-              <p className="text-xs text-ink-mute">PDF, Photos Or Word · Max {maxMb} MB Each · Up To {maxFiles} Files</p>
+              <p className="text-xs text-ink-mute">PDF, Photos, Word Or Text · Max {maxMb} MB Each · Up To {maxFiles} Files</p>
               <button type="button" onClick={() => inputRef.current?.click()}
                 onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); addFiles(e.dataTransfer.files); }}
                 className="mt-4 flex w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-brand-200 bg-brand-50/60 px-4 py-8 text-brand-700 transition hover:border-brand-400">
@@ -213,7 +363,7 @@ export default function UploadPage() {
 
             <AnimatePresence>
               {items.map((it, i) => (
-                <FileCard key={it.id} index={i} item={it}
+                <FileCard key={it.id} index={i} item={it} pricing={pricing}
                   onChange={(n) => setItems(items.map((x) => (x.id === it.id ? n : x)))}
                   onRemove={() => setItems(items.filter((x) => x.id !== it.id))} />
               ))}
@@ -222,6 +372,23 @@ export default function UploadPage() {
               <button type="button" className="btn-soft w-full" onClick={() => setItems(items.map((x) => ({ ...x, options: { ...items[0].options } })))}>
                 <Copy size={15} /> Apply File 1 Settings To All
               </button>
+            )}
+
+            {pricing?.showPrice && items.length > 0 && (
+              <div className="card p-5">
+                <h3 className="flex items-center gap-2 font-bold"><IndianRupee size={17} className="text-brand-600" /> Price Estimate</h3>
+                <div className="mt-3 space-y-1.5 text-sm">
+                  {items.map((it, i) => (
+                    <div key={it.id} className="flex justify-between gap-3">
+                      <span className="truncate text-ink-soft">{i + 1}. {it.file.name}</span>
+                      <span className="shrink-0 font-semibold">{estimates[i].loading ? '…' : estimates[i].price === null ? 'At Shop' : inr(estimates[i].price)}</span>
+                    </div>
+                  ))}
+                  <div className="flex justify-between border-t border-slate-100 pt-2 text-base font-extrabold"><span>Total</span><span className="text-brand-700">{inr(knownTotal)}{unknown ? ' +' : ''}</span></div>
+                </div>
+                {unknown && <p className="mt-2 text-xs text-ink-mute">Word File Price Is Confirmed At The Shop.</p>}
+                <p className="mt-1 text-xs text-ink-mute">Final Price Is Calculated By The Shop System.{pricing.acceptUpi ? ' You Can Pay By UPI After Sending.' : ''}</p>
+              </div>
             )}
 
             <div className="card space-y-4 p-5">
@@ -258,7 +425,7 @@ export default function UploadPage() {
                   <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-brand-100"><div className="h-full bg-brand-600 transition-all" style={{ width: `${progress}%` }} /></div>
                 )}
                 <button className="btn-primary btn-lg w-full" disabled={progress !== null || !items.length}>
-                  {progress !== null ? `Uploading ${progress}%…` : `Send ${items.length || ''} File${items.length === 1 ? '' : 's'} To Shop`}
+                  {progress !== null ? `Uploading ${progress}%…` : `Send ${items.length || ''} File${items.length === 1 ? '' : 's'} To Shop${pricing?.showPrice && items.length && !counting && knownTotal > 0 ? ` · ${inr(knownTotal)}${unknown ? '+' : ''}` : ''}`}
                 </button>
               </div>
             </div>

@@ -1,8 +1,159 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { api } from '../../lib/api';
+import { IndianRupee, Printer, Trash2, Upload } from 'lucide-react';
+import { api, assetUrl } from '../../lib/api';
+import { inr } from '../../lib/format';
+import { RATE_KEYS, RATE_SIZES } from '../../lib/pricing';
+import { PRINT_DEFAULTS, printSummary } from '../../lib/printFormat';
 import PasswordForm from '../../components/PasswordForm';
+import PrintSettingsFields from '../../components/PrintSettingsFields';
+import Spinner from '../../components/Spinner';
+import { Toggle } from '../admin/ui';
+
+const emptyRates = () => Object.fromEntries(RATE_SIZES.map((s) => [s, Object.fromEntries(RATE_KEYS.map(([k]) => [k, 0]))]));
+
+function RateInput({ value, onChange }) {
+  return (
+    <div className="relative">
+      <span className="pointer-events-none absolute left-2.5 top-2.5 text-xs text-ink-mute">₹</span>
+      <input type="number" min={0} max={10000} step="0.25" inputMode="decimal" className="input w-full min-w-[78px] py-2 pl-6 pr-2 text-right"
+        value={value === 0 ? '' : value} placeholder="0" onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))} />
+    </div>
+  );
+}
+
+function PricingCard() {
+  const [p, setP] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+  useEffect(() => {
+    api('/shop/settings', { auth: 'shop' }).then((d) => setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } })).catch((e) => toast.error(e.message));
+  }, []);
+  if (!p) return <div className="card p-6"><Spinner /></div>;
+
+  const setRate = (size, key, v) => setP({ ...p, rates: { ...p.rates, [size]: { ...p.rates[size], [key]: v } } });
+  const sizes = p.mode === 'perSize' ? RATE_SIZES : ['A4'];
+  const save = async (patch = {}) => {
+    setBusy(true);
+    try {
+      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', ...patch };
+      const d = await api('/shop/pricing', { method: 'PUT', auth: 'shop', body });
+      setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } });
+      toast.success('Pricing Saved');
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const uploadQr = async (file) => {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('qr', file);
+    try {
+      const d = await api('/shop/pricing/upi-qr', { method: 'POST', auth: 'shop', form: fd });
+      setP((x) => ({ ...x, upiQr: d.pricing.upiQr }));
+      toast.success('UPI QR Uploaded');
+    } catch (e) { toast.error(e.message); }
+  };
+  const removeQr = async () => {
+    try {
+      await api('/shop/pricing/upi-qr', { method: 'DELETE', auth: 'shop' });
+      setP((x) => ({ ...x, upiQr: null }));
+    } catch (e) { toast.error(e.message); }
+  };
+  const a4 = p.rates.A4;
+
+  return (
+    <div className="card p-6" id="pricing">
+      <div className="mb-1 flex items-center gap-2"><IndianRupee size={18} className="text-brand-600" /><h2 className="font-bold">Pricing & Customer Payment</h2></div>
+      <p className="mb-5 text-sm text-ink-soft">Rate Per Printed Page. Customers See A Live Price (Pages × Copies × Rate). The Server Always Recalculates The Price.</p>
+
+      <div className="mb-4 flex flex-wrap items-center gap-3">
+        <span className="label mb-0">Rate Card</span>
+        <div className="seg w-full sm:w-auto">
+          <button type="button" data-active={p.mode === 'simple'} onClick={() => setP({ ...p, mode: 'simple' })}>Simple (A4 + Extra)</button>
+          <button type="button" data-active={p.mode === 'perSize'} onClick={() => setP({ ...p, mode: 'perSize' })}>Per Paper Size</button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-sm">
+          <thead><tr className="table-head"><th className="py-2 pr-2">Paper</th>{RATE_KEYS.map(([k, l]) => <th key={k} className="px-1 py-2 text-right">{l}</th>)}</tr></thead>
+          <tbody>
+            {sizes.map((size) => (
+              <tr key={size}>
+                <td className="py-1.5 pr-2 font-semibold">{size}{size === 'A4' && p.mode === 'perSize' ? ' / A5' : ''}</td>
+                {RATE_KEYS.map(([k]) => <td key={k} className="px-1 py-1.5"><RateInput value={p.rates[size][k]} onChange={(v) => setRate(size, k, v)} /></td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {p.mode === 'simple' ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <label className="label mb-0">Extra Per Page For A3 / Legal / Letter</label>
+          <div className="w-28"><RateInput value={Number(p.otherSizeExtra) || 0} onChange={(v) => setP({ ...p, otherSizeExtra: v })} /></div>
+        </div>
+      ) : (
+        <p className="mt-2 text-xs text-ink-mute">Empty Size Rates Use The A4 Rate. A5 Uses The A4 Rate.</p>
+      )}
+      <p className="mt-2 text-xs text-ink-mute">Example: 10 Pages × 2 Copies B&W Single On A4 = {inr(10 * 2 * (a4.bwSingle || 0))}. Double Side Rate Is Per Printed Side.</p>
+
+      <div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
+        <div className="space-y-1"><Toggle checked={!!p.showPrice} onChange={(v) => setP({ ...p, showPrice: v })} label="Show Price To Customer" /><p className="pl-14 text-xs text-ink-mute">Live Price On The Upload Page.</p></div>
+        <div className="space-y-1"><Toggle checked={!!p.acceptUpi} onChange={(v) => setP({ ...p, acceptUpi: v })} label="Accept Online Payment (UPI)" /><p className="pl-14 text-xs text-ink-mute">Customer Pays After Upload. You Verify.</p></div>
+      </div>
+
+      <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <div><label className="label">Shop UPI ID</label><input className="input" placeholder="yourshop@okicici" value={p.upiId || ''} onChange={(e) => setP({ ...p, upiId: e.target.value.trim() })} /></div>
+        <div><label className="label">Payee Name</label><input className="input" placeholder="Sharma Xerox" maxLength={60} value={p.upiPayeeName || ''} onChange={(e) => setP({ ...p, upiPayeeName: e.target.value })} /></div>
+        <div className="sm:col-span-2">
+          <label className="label">UPI QR Image (Optional)</label>
+          <div className="flex flex-wrap items-center gap-3">
+            {p.upiQr?.url ? <img src={assetUrl(p.upiQr.url)} alt="UPI QR" className="h-24 w-24 rounded-xl border border-slate-100 object-contain" /> : <div className="grid h-24 w-24 place-items-center rounded-xl border border-dashed border-slate-200 text-xs text-ink-mute">No QR</div>}
+            <button type="button" className="btn-outline" onClick={() => fileRef.current?.click()}><Upload size={15} /> {p.upiQr?.url ? 'Change QR' : 'Upload QR'}</button>
+            {p.upiQr?.url && <button type="button" className="btn-danger" onClick={removeQr}><Trash2 size={15} /> Remove</button>}
+            <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadQr(e.target.files?.[0]); e.target.value = ''; }} />
+          </div>
+          <p className="mt-1.5 text-xs text-ink-mute">On Desktop, Customers See A QR Made From Your UPI ID And Amount, Plus This Image. Phones Get Direct UPI App Buttons.</p>
+        </div>
+      </div>
+      <div className="mt-5"><button type="button" className="btn-primary" disabled={busy} onClick={() => save()}>{busy ? 'Saving…' : 'Save Pricing'}</button></div>
+    </div>
+  );
+}
+
+function PrintDefaultsCard() {
+  const [v, setV] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api('/shop/settings', { auth: 'shop' }).then((d) => setV(d.printDefaults)).catch(() => setV(PRINT_DEFAULTS)); }, []);
+  if (!v) return <div className="card p-6"><Spinner /></div>;
+  const save = async (body) => {
+    setBusy(true);
+    try {
+      const d = await api('/shop/print-defaults', { method: 'PUT', auth: 'shop', body });
+      setV(d.printDefaults);
+      toast.success('Default Print Settings Saved');
+    } catch (e) { toast.error(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div className="card p-6" id="print-defaults">
+      <div className="mb-1 flex items-center gap-2"><Printer size={18} className="text-brand-600" /><h2 className="font-bold">Default Print Settings</h2></div>
+      <p className="mb-5 text-sm text-ink-soft">Already Set For You — Change Only If Needed. You Can Override Them On Any Job With Edit.</p>
+      <PrintSettingsFields value={v} onChange={setV} defaults={v} />
+      <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs text-ink-soft">
+        <p><b>Photos:</b> Margins, Scale, Orientation (Auto = By Photo Shape). <b>Text (.txt):</b> All Settings. <b>PDF:</b> Margins, Scale, Orientation (Prints Untouched On Defaults When The Size Matches). <b>Word:</b> Printed With The Document's Own Formatting.</p>
+      </div>
+      <p className="mt-3 text-xs text-ink-mute">Current: {printSummary(v)}</p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" className="btn-primary" disabled={busy} onClick={() => save(v)}>{busy ? 'Saving…' : 'Save Defaults'}</button>
+        <button type="button" className="btn-outline" disabled={busy} onClick={() => save(PRINT_DEFAULTS)}>Reset To Standard</button>
+      </div>
+    </div>
+  );
+}
 
 export default function Settings() {
   const { shop, refresh } = useOutletContext();
@@ -36,6 +187,8 @@ export default function Settings() {
           <div><button className="btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save Details'}</button></div>
         </form>
       </div>
+      <PricingCard />
+      <PrintDefaultsCard />
       <div className="card p-6">
         <h2 className="mb-4 font-bold">Change Password</h2>
         <PasswordForm auth="shop" />

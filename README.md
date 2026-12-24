@@ -27,10 +27,12 @@ printqr/
 
 ### Customer flow
 1. Customer scans shop QR → opens `https://your-site.com/s/sharma-xerox-centre`
-2. Uploads one or more files (PDF, JPG, PNG, WEBP, DOC, DOCX — max 25 MB each, max 10 files)
+2. Uploads one or more files (PDF, JPG, PNG, WEBP, DOC, DOCX, TXT — max 25 MB each, max 10 files)
 3. For **each file**: copies, Colour / B&W, single / both sides, page range (e.g. `1-3,5`), paper size
 4. Optional name, phone and note. Chooses **Keep File For**: 1 Hr, 6 Hr, 12 Hr or 1 Day (default and max = 1 day)
-5. Gets a **token number** (resets every day at midnight IST) and can watch status (Waiting / Printed / Completed)
+5. If the shop turned on **Show Price To Customer**, sees a live price (pages × copies × rate) before sending
+6. Gets a **token number** (resets every day at midnight IST) and can watch status (Waiting / Printed / Completed)
+7. If the shop turned on **Accept Online Payment (UPI)**: a **Pay ₹X** screen (UPI app buttons on phone, QR on desktop), then **I Have Paid** (UTR + optional screenshot) or **Pay At Shop**
 
 If the shop's subscription has expired (or the shop is suspended), the upload page shows **"Shop Not Active"** and the server refuses uploads.
 
@@ -43,7 +45,10 @@ If the shop's subscription has expired (or the shop is suspended), the upload pa
 ### Shopkeeper dashboard
 * Live job list (auto refresh every 5 seconds) with sound + browser / desktop notification on new job
 * Token, customer, note, per-file print settings, **countdown to expiry**
-* Preview, **Print** (hidden iframe + `window.print()`), Download, Mark Printed / Done, Delete
+* Preview (full screen, with **Back To Jobs**), **Print** (hidden iframe + `window.print()`), Download, Mark Printed / Done, Delete
+* **Edit** on every file: copies, Colour / B&W, single / both sides, paper size, page range, and print formatting (font size, line height, margins, scale, orientation). Saved on the server; price is recalculated
+* **Price + payment status** on each job (Unpaid / Customer Says Paid (UTR) / Paid · Verified / Pay At Shop), payment screenshot viewer, **Verify Payment** / **Mark Paid** / Undo
+* **Today's Earnings** stat (verified payments today) + amount not verified yet
 * Shop QR on dashboard + **QR & Poster** page: print A4 poster, download poster PNG, QR PNG and QR SVG (for flex printing)
 * No active plan → **"Subscription Expired"** screen with **Renew Now** button
 * **Download Desktop App** button (link comes from `VITE_DESKTOP_DOWNLOAD_URL`)
@@ -59,10 +64,36 @@ If the shop's subscription has expired (or the shop is suspended), the upload pa
 * **Free trial**: once per shop, for plans that have trial days.
 
 ### Superadmin panel
-Stats (shops, active subs, revenue, jobs today, pending payments), shops list (search, filter, view, suspend / activate, extend N days, assign plan), plans CRUD, coupons CRUD, activation codes (generate, list, filter, export CSV, disable), pending UPI approvals with screenshot, payment history, payment settings (toggles, UPI ID, UPI QR upload, Razorpay), change password.
+Stats (shops, active subs, revenue, jobs today, pending payments), shops list (search, filter, view, suspend / activate), **Add Shop** manually (owner name, shop name, email, phone, password, optional plan), per shop: **add or remove N days** (removing never goes before today; reaching today = expired), assign plan, suspend / unsuspend, **Delete Account** (type the shop link to confirm; deletes shop, owner login, jobs, Cloudinary files and QR image; subscription payment records are kept and marked "Deleted Shop #xxxxxx" with screenshots removed), plans CRUD, coupons CRUD, activation codes (generate, list, filter, export CSV, disable), pending UPI approvals with screenshot, payment history, payment settings (toggles, UPI ID, UPI QR upload, Razorpay), change password.
 
 ### Security
 helmet, CORS allow-list from env, rate limiting (auth, upload, payments, general API), file type allow-list **plus file signature check** (a renamed `.exe` cannot pass as `.pdf`), 25 MB size limit, zod input validation, role middleware, JWT + bcrypt (bcryptjs, pure JS so it installs on Windows / Render without build tools), private Cloudinary storage, CSV-injection-safe export, no secrets in code (everything in `.env`).
+
+### Shop pricing & customer payment (all controlled by the shopkeeper in Settings)
+* **Rate card** (₹ per printed page / side): B&W Single, B&W Double, Colour Single, Colour Double.
+  * **Simple mode**: A4 rates + one "Extra Per Page" for A3 / Legal / Letter (A5 = A4 rate).
+  * **Per Paper Size mode**: own rates for A4, A3, Legal, Letter (empty = A4 rate, A5 = A4 rate).
+* **Price = pages to print × copies × rate**. Pages are counted on the server: PDF exact (pdf-lib, after the page range), photo = 1, `.txt` estimated (~50 lines / page), `.docx` estimated from the Word file's own page count, `.doc` or unreadable = **"Price Confirmed At Shop"**. A page range outside the document is rejected.
+* **The server always recalculates the price** (on upload and on every Edit). Any amount sent by the client is ignored; the customer page only shows an estimate.
+* Toggles: **Show Price To Customer** and **Accept Online Payment (UPI)** (needs a UPI ID and a filled rate card). Shop UPI ID, payee name and optional UPI QR image.
+* **Pay screen**: links are `upi://pay?pa=<upi>&pn=<name>&am=<amount>&cu=INR&tn=Token<no>`, plus Google Pay (`tez://upi/pay?…`), PhonePe (`phonepe://pay?…`) and Paytm (`paytmmp://pay?…`) with the same params. On desktop: QR made from the same `upi://` link + the shop's uploaded QR.
+* Without a payment gateway a UPI payment **cannot be auto verified**: the customer enters the UTR (optional screenshot) → job shows **Customer Says Paid** → shopkeeper checks the bank / UPI app and clicks **Verify Payment**. Same UTR cannot be used on two orders of one shop. Online pay is offered only when the full amount is known (orders with a `.doc` file are Pay At Shop).
+* Customer payment screenshots are private and deleted together with the job files on expiry.
+
+### Print formatting (no setup needed)
+Defaults: **font 12pt, line height 1.5, Normal margins (12.7 mm), Fit To Page, Auto orientation**. Change them in **Settings → Default Print Settings**; override per file with **Edit**.
+
+| File type | What applies | How |
+|---|---|---|
+| Photos (JPG / PNG / WEBP) | Margins, scale (Fit / 100% / Custom %), orientation (Auto = by photo shape), paper size | Print page with CSS `@page` (browser iframe and desktop app) |
+| Text (`.txt`) | Font size, line height, margins, scale (Custom % zooms the text), orientation, paper size | Rendered as HTML + print CSS |
+| PDF | Margins, scale, orientation, paper size | With default settings and a PDF already on that paper size it prints **untouched**. Otherwise every page is re-laid on the chosen paper with pdf-lib in the browser (also sent to the desktop app). Font size / line height cannot change inside a PDF. Rotated / unreadable PDFs print as they are. |
+| Word (`.doc` / `.docx`) | Copies only | Browser cannot render Word → download / desktop app prints with MS Word using the document's own formatting |
+
+### Back To Jobs (print / preview never traps you)
+* Preview opens full screen inside the dashboard with a **Back To Jobs** button; **Esc** and the browser **Back** button also close it (URL stays `/dashboard`).
+* Print / Print All use a hidden iframe (the page never navigates). While the print window is open a small **Printing… / Back To Jobs** card is shown (Print All also has **Next File**). On `afterprint` it closes by itself and focus returns to the job card. If a PDF cannot be opened in a frame (e.g. Chrome set to download PDFs) it stops waiting after 12 s and asks you to use Download.
+* Desktop app: **Back To Jobs** in the App and tray menu (**Alt + ←** or mouse back button), file windows open as child windows with **✕ Close (Esc / Ctrl + W)**, the dashboard can never be replaced by a file (blob / data) page, Printer Settings has a Close button + Esc, hidden print windows auto close after 90 s.
 
 ---
 
@@ -113,7 +144,7 @@ Fill these (see `server/.env.example` for all):
 |---|---|---|
 | `PORT` | `5000` | |
 | `CORS_ORIGINS` | `http://localhost:5173,https://print.deviquetechnology.in` | Comma separated frontend URLs |
-| `PUBLIC_WEB_URL` | `https://print.deviquetechnology.in` | Used inside the shop QR code |
+| `PUBLIC_WEB_URL` | `https://print.deviquetechnology.in` | Used inside the shop QR code (`{PUBLIC_WEB_URL}/s/{slug}`). **Only the origin** — scheme + host + port, no path, no trailing slash. For phone testing on Wi-Fi: `http://192.168.1.5:5173` (your PC's LAN IP). If a path like `/printify` is added the server now keeps only the origin and prints a warning. |
 | `MONGODB_URI` | Atlas connection string | |
 | `JWT_SECRET` | long random text | `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
 | `SUPERADMIN_EMAIL` | `info@deviquetechnology.in` | |
@@ -152,7 +183,10 @@ Seed is safe to run again (it does not change an existing password). To reset th
 2. **Change Password** right away.
 3. **Payment Settings** → turn ON the methods you want, set UPI ID, upload UPI QR, **Save**.
 4. **Plans** → edit the sample plan or make your own.
-5. Register a test shop at <http://localhost:5173/register>, start trial / redeem a code, open **Shop QR & Poster**, scan with your phone (phone and PC on the same Wi-Fi → use your PC IP in `PUBLIC_WEB_URL` and run `npm run dev -- --host` in client).
+5. Register a test shop at <http://localhost:5173/register> (or **Shops → Add Shop** in the admin panel), start trial / redeem a code, open **Shop QR & Poster**, scan with your phone.
+6. **Phone testing on the same Wi-Fi**: find your PC IP (`ipconfig` → e.g. `192.168.1.5`) and set in `server/.env`:
+   `PUBLIC_WEB_URL=http://192.168.1.5:5173` (just the origin — no `/printify` or other path) and add `http://192.168.1.5:5173` to `CORS_ORIGINS`. Leave client `VITE_API_URL` empty (Vite proxies `/api`). `client/vite.config.js` already has `host: true`, so `npm run dev:client` is reachable from the phone. Restart the server after changing `.env`.
+7. **Settings → Pricing & Customer Payment**: fill rates, turn on Show Price / Accept UPI, set your UPI ID. **Default Print Settings** are already set.
 
 ---
 
@@ -219,7 +253,8 @@ DEVIQUE_WEB_URL=http://localhost:5173 npm start               (Mac / Linux)
 cd server
 npm run smoke
 ```
-Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks Cloudinary with in-memory storage and mocks Razorpay order creation. It checks 32 steps: seed, admin login, plans, coupons, payment settings, shop register, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, plan disable.
+Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks Cloudinary with in-memory storage and mocks Razorpay order creation. It checks 46 steps: seed, admin login, plans, coupons, payment settings, shop register, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, plan disable.
+**v2 steps**: PUBLIC_WEB_URL reduced to origin, default print settings, shop rate card + UPI validation + UPI QR upload, server page count + price (client amount ignored), bad page range, UPI deep link + QR, customer UTR claim + screenshot → shop verify → today's earnings, duplicate UTR, `.txt` estimate / `.doc` price at shop / Pay At Shop, shopkeeper edit (price recalculated, other shop blocked), default print settings vs per-file override, per-size rate card, superadmin Add Shop (with plan + login), add / remove days (stops at now → expired), delete shop (confirm, files + jobs + login removed, payments anonymised), expiry cleanup removes payment screenshots.
 
 On ARM64 Linux (e.g. some cloud sandboxes) use `npm run smoke:arm` (MongoDB has no Debian ARM build, so it downloads the Ubuntu one).
 
@@ -229,11 +264,11 @@ On ARM64 Linux (e.g. some cloud sandboxes) use `npm run smoke:arm` (MongoDB has 
 | Area | Endpoints |
 |---|---|
 | Auth | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/change-password` |
-| Public | `GET /api/public/plans`, `GET /api/public/shops/:slug`, `POST /api/public/shops/:slug/jobs` (multipart `files[]`, `options` JSON array, `retentionHours`, name, phone, note), `GET /api/public/jobs/:id?key=` |
-| Shop | `GET /api/shop/me`, `PUT /api/shop/profile`, `GET /api/shop/qr`, `GET /api/shop/stats`, `GET /api/shop/jobs?view=active\|done\|expired\|all`, `GET/DELETE /api/shop/jobs/:id`, `PATCH /api/shop/jobs/:id/status`, `GET /api/shop/jobs/:id/files/:fileId[?download=1]` |
+| Public | `GET /api/public/plans`, `GET /api/public/shops/:slug` (incl. public rate card), `POST /api/public/shops/:slug/jobs` (multipart `files[]`, `options` JSON array, `retentionHours`, name, phone, note → token + server price + payment info), `GET /api/public/jobs/:id?key=` (status, price, UPI link + QR), `POST /api/public/jobs/:id/payment` (multipart `key`, `method=upi\|shop`, `utr`, optional `screenshot`) |
+| Shop | `GET /api/shop/me`, `PUT /api/shop/profile`, `GET /api/shop/qr`, `GET /api/shop/settings`, `PUT /api/shop/pricing`, `POST/DELETE /api/shop/pricing/upi-qr`, `PUT /api/shop/print-defaults`, `GET /api/shop/stats` (incl. `earningsToday`), `GET /api/shop/jobs?view=active\|done\|expired\|all`, `GET/DELETE /api/shop/jobs/:id`, `PATCH /api/shop/jobs/:id/status`, `PATCH /api/shop/jobs/:id/files/:fileId` (edit options / print settings), `PATCH /api/shop/jobs/:id/payment` (`verified\|unpaid\|at_shop`), `GET /api/shop/jobs/:id/payment-screenshot`, `GET /api/shop/jobs/:id/files/:fileId[?download=1]` |
 | Billing | `GET /api/billing/options`, `POST /api/billing/quote`, `POST /api/billing/trial`, `POST /api/billing/razorpay/order`, `POST /api/billing/razorpay/verify`, `POST /api/billing/upi`, `POST /api/billing/redeem`, `GET /api/billing/history` |
 | Webhook | `POST /api/webhooks/razorpay` |
-| Admin | `/api/admin/stats`, `/shops`, `/shops/:id`, `/shops/:id/status`, `/shops/:id/extend`, `/shops/:id/assign-plan`, `/plans`, `/coupons`, `/codes`, `/codes/generate`, `/codes/export.csv`, `/payments`, `/payments/:id/screenshot`, `/payments/:id/approve`, `/payments/:id/reject`, `/settings`, `/settings/upi-qr` |
+| Admin | `/api/admin/stats`, `/shops` (GET list, POST add shop), `/shops/:id` (GET, DELETE `?confirm=<slug>`), `/shops/:id/status`, `/shops/:id/extend`, `/shops/:id/adjust` (`days` ±N), `/shops/:id/assign-plan`, `/plans`, `/coupons`, `/codes`, `/codes/generate`, `/codes/export.csv`, `/payments`, `/payments/:id/screenshot`, `/payments/:id/approve`, `/payments/:id/reject`, `/settings`, `/settings/upi-qr` |
 
 Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 402 for expired plan, 403 `SHOP_SUSPENDED` / `SHOP_NOT_ACTIVE`, 410 for expired files).
 
@@ -244,7 +279,10 @@ Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 4
 |---|---|
 | `Missing / invalid env vars` on start | Fill `server/.env` (MONGODB_URI, JWT_SECRET 16+ chars, Cloudinary keys or `STORAGE_DRIVER=local`) |
 | Website says Network Error | Check `VITE_API_URL` and that the site URL is in `CORS_ORIGINS` |
-| QR opens localhost on phone | Set `PUBLIC_WEB_URL` to your live site (or your PC's Wi-Fi IP in dev) |
+| QR opens localhost on phone | Set `PUBLIC_WEB_URL` to your live site (or your PC's Wi-Fi IP in dev, e.g. `http://192.168.1.5:5173`) and restart the server |
+| QR link gives 404 / shows `/printify/s/...` | `PUBLIC_WEB_URL` must be only the origin. v2 strips any path automatically; the correct shop link is always `/s/<shop-slug>` |
+| Customer says paid but no money | UPI cannot be auto verified. Check the UTR in your bank / UPI app before clicking **Verify Payment** |
+| PDF "Print" shows a message to download | Chrome is set to download PDFs (Settings → Privacy → Site Settings → PDF documents → Open in Chrome), or use the desktop app |
 | Razorpay button not showing | Keys missing in server `.env` or Razorpay toggle OFF in Payment Settings |
 | PDF download 401 from Cloudinary | Cloudinary Settings → Security → allow PDF delivery |
 | Word file "Print" downloads instead | Browsers cannot render .doc/.docx — use the desktop app or print from MS Word |

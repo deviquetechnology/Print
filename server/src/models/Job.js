@@ -16,6 +16,19 @@ const fileSchema = new mongoose.Schema(
       pageRange: { type: String, default: '' }, // '' = all pages, e.g. "1-3,5"
       paperSize: { type: String, enum: ['A4', 'A3', 'A5', 'Letter', 'Legal'], default: 'A4' },
     },
+    // Per-file print formatting override set by the shopkeeper (null = use shop default)
+    printSettings: {
+      fontSize: { type: Number, default: null },
+      lineHeight: { type: Number, default: null },
+      margin: { type: String, enum: ['none', 'narrow', 'normal', 'wide', null], default: null },
+      scale: { type: String, enum: ['fit', 'actual', 'custom', null], default: null },
+      customScale: { type: Number, default: null },
+      orientation: { type: String, enum: ['auto', 'portrait', 'landscape', null], default: null },
+    },
+    totalPages: { type: Number, default: null }, // pages in the document (null = unknown, e.g. .doc)
+    pagesEstimated: { type: Boolean, default: false }, // true for .docx / .txt (estimate)
+    pages: { type: Number, default: null }, // pages to print after page range
+    price: { type: Number, default: null }, // INR for this file (pages x copies x rate), server computed
   },
   { _id: true }
 );
@@ -39,6 +52,17 @@ const jobSchema = new mongoose.Schema(
     retentionHours: { type: Number, enum: [1, 6, 12, 24], default: 24 },
     expiresAt: { type: Date, required: true, index: true },
     filesDeleted: { type: Boolean, default: false, index: true },
+    // Price is always computed on the server from the shop's rate card
+    amount: { type: Number, default: null }, // INR total of priced files (null = pricing off)
+    pricePartial: { type: Boolean, default: false }, // some file (e.g. .doc) priced at shop
+    payment: {
+      // none = nothing to pay / pricing off, unpaid, claimed = customer says paid (UTR), verified = shop checked, at_shop = will pay at counter
+      status: { type: String, enum: ['none', 'unpaid', 'claimed', 'verified', 'at_shop'], default: 'none', index: true },
+      utr: { type: String, trim: true, default: null },
+      screenshot: { publicId: String, resourceType: String, deliveryType: String, format: String, mimeType: String },
+      claimedAt: Date,
+      verifiedAt: Date,
+    },
     printedAt: Date,
     doneAt: Date,
     // Mongo TTL: record auto-removed some days after files expire

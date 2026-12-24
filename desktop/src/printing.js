@@ -34,7 +34,10 @@ function pageRanges(range) {
 function printWithWebContents(url, printerName, options = {}) {
   return new Promise((resolve) => {
     const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true } });
-    const done = (r) => { if (!win.isDestroyed()) win.close(); resolve(r); };
+    let finished = false;
+    const done = (r) => { if (finished) return; finished = true; clearTimeout(timer); if (!win.isDestroyed()) win.close(); resolve(r); };
+    // a hidden print window never stays open (no stuck windows)
+    const timer = setTimeout(() => done({ ok: false, error: 'Printer Did Not Respond' }), 90000);
     win.webContents.once('did-fail-load', (_e, _c, desc) => done({ ok: false, error: desc }));
     win.webContents.once('did-finish-load', () => {
       setTimeout(() => {
@@ -48,6 +51,8 @@ function printWithWebContents(url, printerName, options = {}) {
             duplexMode: options.sides === 'double' ? 'longEdge' : 'simplex',
             pageSize: PAGE_SIZES[options.paperSize] || 'A4',
             pageRanges: pageRanges(options.pageRange),
+            landscape: !!options.landscape,
+            // "default" margins let the page's CSS @page margin (Default Print Settings) apply
             margins: { marginType: 'default' },
           },
           (success, failureReason) => done(success ? { ok: true } : { ok: false, error: failureReason || 'Print Failed' })
@@ -65,6 +70,19 @@ function imageHtml(filePath) {
   return `file:///${p.replace(/\\/g, '/')}`;
 }
 
+const htmlFileUrl = (html) => {
+  const p = tempFile('page.html', Buffer.from(html));
+  return `file:///${p.replace(/\\/g, '/')}`;
+};
+
+const escHtml = (t) => String(t).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+
+// Fallback for plain text when an older dashboard does not send ready HTML
+function textHtml(text, print = {}) {
+  const m = { none: 0, narrow: 6.35, normal: 12.7, wide: 25.4 }[print.margin] ?? 12.7;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>@page{margin:${m}mm}body{margin:0}pre{margin:0;white-space:pre-wrap;word-wrap:break-word;font-family:Arial,sans-serif;font-size:${print.fontSize || 12}pt;line-height:${print.lineHeight || 1.5}}</style></head><body><pre>${escHtml(text)}</pre></body></html>`;
+}
+
 async function printPdfWindows(filePath, printerName, o) {
   // pdf-to-printer ships SumatraPDF.exe; inside asar it must be read from app.asar.unpacked
   const ptp = require('pdf-to-printer');
@@ -75,8 +93,10 @@ async function printPdfWindows(filePath, printerName, o) {
     monochrome: o.color !== 'color',
     side: o.sides === 'double' ? 'duplexlong' : 'simplex',
     paperSize: o.paperSize || 'A4',
-    scale: 'fit',
+    // the dashboard already re-laid the PDF with margins / scale / orientation -> print as is
+    scale: o.relaid ? 'noscale' : 'fit',
   };
+  if (o.landscape) opts.orientation = 'landscape';
   if (o.pageRange) opts.pages = o.pageRange;
   if (fs.existsSync(sumatra)) opts.sumatraPdfPath = sumatra;
   await ptp.print(filePath, opts);
@@ -91,13 +111,24 @@ function printWordWindows(filePath, printerName) {
   });
 }
 
-async function printFile({ data, mimeType = '', name = 'file', options = {} }, printerName) {
+/**
+ * job = { data, mimeType, name, options, print, html?, relaid? }
+ *  html   -> ready page from the dashboard (photos / text with font size, line height, margins, scale, orientation)
+ *  relaid -> PDF already re-laid by the dashboard (pdf-lib) for margins / scale / orientation
+ */
+async function printFile({ data, mimeType = '', name = 'file', options = {}, print = {}, html, relaid }, printerName) {
   if (!printerName) return { ok: false, error: 'Choose A Printer In Desktop Settings First' };
   const filePath = tempFile(name, data);
   try {
+    if (typeof html === 'string' && html.length < 60 * 1024 * 1024) {
+      const landscape = /size:\s*\w+\s+landscape/.test(html);
+      return await printWithWebContents(htmlFileUrl(html), printerName, { ...options, landscape });
+    }
+    const isText = mimeType === 'text/plain' || /\.txt$/i.test(name);
+    if (isText) return await printWithWebContents(htmlFileUrl(textHtml(Buffer.from(data).toString('utf8'), print)), printerName, { ...options, landscape: print.orientation === 'landscape' });
     if (mimeType.startsWith('image/')) return await printWithWebContents(imageHtml(filePath), printerName, options);
     if (mimeType === 'application/pdf') {
-      if (process.platform === 'win32') return await printPdfWindows(filePath, printerName, options);
+      if (process.platform === 'win32') return await printPdfWindows(filePath, printerName, { ...options, relaid: !!relaid, landscape: !relaid && print.orientation === 'landscape' });
       return await printWithWebContents(`file:///${filePath}`, printerName, options);
     }
     if (/\.docx?$/i.test(name) && process.platform === 'win32') {

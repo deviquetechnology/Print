@@ -10,6 +10,8 @@ const storage = require('../services/storage');
 const { deleteJobFiles } = require('../services/cleanup');
 const { publicShop } = require('./auth');
 const { env } = require('../config/env');
+const { imageUpload, verifyMagic } = require('../middleware/upload');
+const P = require('../services/jobPricing');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('shopkeeper'), loadShop);
@@ -33,10 +35,57 @@ router.get('/qr', requireNotSuspended, asyncHandler(async (req, res) => {
   res.json({ url, dataUrl, svg, shopName: req.shop.name });
 }));
 
+// ---- Pricing, UPI and default print settings (Shop Settings page) ----
+const settingsView = (shop) => {
+  const p = shop.pricing?.toObject ? shop.pricing.toObject() : (shop.pricing || {});
+  return {
+    pricing: { ...p, upiQr: p.upiQr?.publicId ? { url: p.upiQr.url } : null, configured: P.pricingConfigured(p) },
+    printDefaults: P.effectivePrint(shop.printDefaults, null),
+  };
+};
+
+router.get('/settings', asyncHandler(async (req, res) => res.json(settingsView(req.shop))));
+
+router.put('/pricing', requireNotSuspended, validate(S.shopPricing), asyncHandler(async (req, res) => {
+  const { rates, ...rest } = req.body;
+  Object.entries(rest).forEach(([k, v]) => req.shop.set(`pricing.${k}`, v));
+  if (rates) {
+    Object.entries(rates).forEach(([size, row]) => Object.entries(row || {}).forEach(([k, v]) => req.shop.set(`pricing.rates.${size}.${k}`, Math.round(v * 100) / 100)));
+  }
+  if (req.shop.pricing.acceptUpi && !req.shop.pricing.upiId) throw new HttpError(400, 'Set Your Shop UPI Id Before Turning On Online Payment', 'NO_UPI');
+  if (req.shop.pricing.acceptUpi && !P.pricingConfigured(req.shop.pricing)) throw new HttpError(400, 'Fill Your Rate Card Before Turning On Online Payment', 'NO_RATES');
+  await req.shop.save();
+  res.json(settingsView(req.shop));
+}));
+
+router.post('/pricing/upi-qr', requireNotSuspended, imageUpload.single('qr'), verifyMagic, asyncHandler(async (req, res) => {
+  if (!req.file) throw new HttpError(400, 'Please Choose A QR Image');
+  const meta = await storage.upload({ buffer: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: `shop-qr/${req.shop._id}`, isPrivate: false });
+  const old = req.shop.pricing?.upiQr?.publicId ? { ...req.shop.pricing.upiQr.toObject() } : null;
+  req.shop.set('pricing.upiQr', { url: meta.url, publicId: meta.publicId, resourceType: meta.resourceType, deliveryType: meta.deliveryType });
+  await req.shop.save();
+  if (old) storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...old }).catch(() => {});
+  res.json(settingsView(req.shop));
+}));
+
+router.delete('/pricing/upi-qr', requireNotSuspended, asyncHandler(async (req, res) => {
+  const old = req.shop.pricing?.upiQr?.publicId ? { ...req.shop.pricing.upiQr.toObject() } : null;
+  req.shop.set('pricing.upiQr', undefined);
+  await req.shop.save();
+  if (old) storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...old }).catch(() => {});
+  res.json(settingsView(req.shop));
+}));
+
+router.put('/print-defaults', requireNotSuspended, validate(S.printSettings.partial()), asyncHandler(async (req, res) => {
+  Object.entries(req.body).forEach(([k, v]) => req.shop.set(`printDefaults.${k}`, v));
+  await req.shop.save();
+  res.json(settingsView(req.shop));
+}));
+
 // ---- everything below needs an active subscription ----
 router.use(requireNotSuspended, requireActiveSubscription);
 
-const jobView = (j) => {
+const jobView = (j, shop) => {
   const o = j.toJSON ? j.toJSON() : j;
   delete o.accessKey;
   delete o.purgeAt;
@@ -44,17 +93,28 @@ const jobView = (j) => {
   if (!o.downloadable && o.status !== 'deleted' && o.status !== 'expired' && new Date(o.expiresAt) <= new Date()) o.status = 'expired';
   o.files = (o.files || []).map((f) => ({
     _id: f._id, originalName: f.originalName, mimeType: f.mimeType, size: f.size, format: f.format, options: f.options,
+    totalPages: f.totalPages ?? null, pagesEstimated: !!f.pagesEstimated, pages: f.pages ?? null, price: f.price ?? null,
+    printSettings: f.printSettings || {}, // override only
+    print: P.effectivePrint(shop?.printDefaults, f.printSettings), // what will actually be used
   }));
+  const pay = o.payment || {};
+  o.payment = { status: pay.status || 'none', utr: pay.utr || null, hasScreenshot: !!pay.screenshot?.publicId, claimedAt: pay.claimedAt, verifiedAt: pay.verifiedAt };
   return o;
 };
 
 router.get('/stats', asyncHandler(async (req, res) => {
   const today = istDateString();
-  const [todayCount, pending] = await Promise.all([
+  const [todayCount, pending, money] = await Promise.all([
     Job.countDocuments({ shop: req.shop._id, tokenDate: today }),
     Job.countDocuments({ shop: req.shop._id, status: 'pending', expiresAt: { $gt: new Date() } }),
+    Job.aggregate([
+      { $match: { shop: req.shop._id, tokenDate: today, status: { $ne: 'deleted' }, amount: { $gt: 0 } } },
+      { $group: { _id: { $eq: ['$payment.status', 'verified'] }, total: { $sum: '$amount' } } },
+    ]),
   ]);
-  res.json({ today: todayCount, pending });
+  const sum = (v) => Math.round((money.find((m) => m._id === v)?.total || 0) * 100) / 100;
+  // earningsToday = payments the shop verified today (by token date); dueToday = priced but not verified yet
+  res.json({ today: todayCount, pending, earningsToday: sum(true), dueToday: sum(false), pricingOn: P.pricingConfigured(req.shop.pricing) });
 }));
 
 router.get('/jobs', asyncHandler(async (req, res) => {
@@ -76,7 +136,7 @@ router.get('/jobs', asyncHandler(async (req, res) => {
   }
   const limit = Math.min(200, Number(req.query.limit) || 100);
   const jobs = await Job.find(filter).sort({ createdAt: -1 }).limit(limit);
-  res.json({ jobs: jobs.map(jobView), serverTime: now });
+  res.json({ jobs: jobs.map((j) => jobView(j, req.shop)), serverTime: now });
 }));
 
 async function getJob(req) {
@@ -86,7 +146,7 @@ async function getJob(req) {
 }
 
 router.get('/jobs/:id', asyncHandler(async (req, res) => {
-  res.json({ job: jobView(await getJob(req)) });
+  res.json({ job: jobView(await getJob(req), req.shop) });
 }));
 
 router.patch('/jobs/:id/status', validate(S.z.object({ status: S.z.enum(['pending', 'printed', 'done']) })), asyncHandler(async (req, res) => {
@@ -96,7 +156,51 @@ router.patch('/jobs/:id/status', validate(S.z.object({ status: S.z.enum(['pendin
   if (job.status === 'printed') job.printedAt = new Date();
   if (job.status === 'done') job.doneAt = new Date();
   await job.save();
-  res.json({ job: jobView(job) });
+  res.json({ job: jobView(job, req.shop) });
+}));
+
+// Shopkeeper edits one file's print options / formatting. Price is recalculated on the server.
+router.patch('/jobs/:id/files/:fileId', validate(S.jobFileEdit), asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (!job.isDownloadable()) throw new HttpError(410, 'Job Has Expired', 'EXPIRED');
+  const file = job.files.id(req.params.fileId);
+  if (!file) throw new HttpError(404, 'File Not Found', 'NOT_FOUND');
+  const { options = {}, printSettings } = req.body;
+  Object.entries(options).forEach(([k, v]) => { file.options[k] = v; });
+  if (file.totalPages && !file.pagesEstimated && file.options.pageRange && P.pagesInRange(file.totalPages, file.options.pageRange) === 0) {
+    throw new HttpError(400, `Page Range Is Outside The Document (${file.totalPages} Pages)`, 'BAD_OPTIONS');
+  }
+  if (printSettings) Object.entries(printSettings).forEach(([k, v]) => { file.printSettings[k] = v === undefined ? null : v; });
+  const before = job.amount;
+  const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+  job.amount = amount;
+  job.pricePartial = partial;
+  if (amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
+  if (!(amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
+  job.markModified('files');
+  await job.save();
+  res.json({ job: jobView(job, req.shop), priceChanged: before !== amount });
+}));
+
+// Shopkeeper verifies a customer payment (or marks unpaid / pay at shop)
+router.patch('/jobs/:id/payment', validate(S.jobPaymentStatus), asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (!(job.amount > 0) && req.body.status !== 'unpaid') throw new HttpError(400, 'This Job Has No Price', 'NO_AMOUNT');
+  job.payment.status = req.body.status;
+  job.payment.verifiedAt = req.body.status === 'verified' ? new Date() : undefined;
+  await job.save();
+  res.json({ job: jobView(job, req.shop) });
+}));
+
+router.get('/jobs/:id/payment-screenshot', asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  const shot = job.payment?.screenshot;
+  if (!shot?.publicId || job.filesDeleted) throw new HttpError(404, 'Screenshot Not Found', 'NOT_FOUND');
+  const stream = await storage.download(shot);
+  res.setHeader('Content-Type', shot.mimeType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, no-store');
+  stream.on('error', (e) => res.destroy(e));
+  stream.pipe(res);
 }));
 
 router.delete('/jobs/:id', asyncHandler(async (req, res) => {

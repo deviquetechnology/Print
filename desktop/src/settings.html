@@ -18,7 +18,7 @@
 </style>
 </head>
 <body>
-  <h1>Printer Settings</h1>
+  <div class="row" style="justify-content:space-between"><h1>Printer Settings</h1><button class="o" id="close" title="Close (Esc)">✕ Close</button></div>
   <p class="s">Choose The Printer For One Click Silent Printing.</p>
 
   <label>Printer</label>
@@ -52,6 +52,8 @@
     $('silent').checked = s.silent; $('notify').checked = s.notify; $('tray').checked = s.closeToTray; $('webUrl').value = s.webUrl;
     await loadPrinters(s.printerName);
   })();
+  $('close').onclick = () => window.close();
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.close(); });
   $('refresh').onclick = async () => loadPrinters($('printer').value);
   $('test').onclick = async () => {
     if (!$('printer').value) return msg('Select A Printer First', false);

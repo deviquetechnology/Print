@@ -31,8 +31,64 @@ const printOptions = z.object({
   paperSize: z.enum(['A4', 'A3', 'A5', 'Letter', 'Legal']).default('A4'),
 });
 
+const printSettings = z.object({
+  fontSize: z.coerce.number().min(6).max(48),
+  lineHeight: z.coerce.number().min(1).max(3),
+  margin: z.enum(['none', 'narrow', 'normal', 'wide']),
+  scale: z.enum(['fit', 'actual', 'custom']),
+  customScale: z.coerce.number().int().min(10).max(400),
+  orientation: z.enum(['auto', 'portrait', 'landscape']),
+});
+// per-file override: every field optional, null = use shop default
+const printOverride = z.object(Object.fromEntries(Object.entries(printSettings.shape).map(([k, v]) => [k, v.nullable().optional()])));
+
+const money = z.coerce.number().min(0).max(10000);
+const rateRow = z.object({ bwSingle: money, bwDouble: money, colorSingle: money, colorDouble: money }).partial();
+const upiId = z.string().trim().max(60).refine((v) => v === '' || /^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(v), 'Invalid UPI Id');
+
 module.exports = {
   z,
+  printSettings,
+  printOverride,
+  shopPricing: z.object({
+    showPrice: z.boolean().optional(),
+    acceptUpi: z.boolean().optional(),
+    mode: z.enum(['simple', 'perSize']).optional(),
+    rates: z.object({ A4: rateRow, A3: rateRow, Legal: rateRow, Letter: rateRow }).partial().optional(),
+    otherSizeExtra: money.optional(),
+    upiId: upiId.optional(),
+    upiPayeeName: z.string().trim().max(60).optional(),
+  }),
+  jobFileEdit: z.object({
+    options: z.object({
+      copies: z.coerce.number().int().min(1).max(500),
+      color: z.enum(['bw', 'color']),
+      sides: z.enum(['single', 'double']),
+      pageRange: pageRange,
+      paperSize: z.enum(['A4', 'A3', 'A5', 'Letter', 'Legal']),
+    }).partial().optional(),
+    printSettings: printOverride.optional(),
+  }),
+  jobPaymentStatus: z.object({ status: z.enum(['unpaid', 'verified', 'at_shop']) }),
+  customerPayment: z.object({
+    key: z.string().length(32),
+    method: z.enum(['upi', 'shop']),
+    utr: z.string().trim().regex(/^[A-Za-z0-9]{6,30}$/, 'Enter A Valid UTR / Transaction Id').optional(),
+  }),
+  adminCreateShop: z.object({
+    ownerName: z.string().trim().min(2).max(80),
+    shopName: z.string().trim().min(2).max(100),
+    email: z.string().trim().toLowerCase().email(),
+    phone: phone.optional().default(''),
+    password,
+    city: z.string().trim().max(60).optional().default(''),
+    address: z.string().trim().max(250).optional().default(''),
+    planId: z.union([objectId, z.literal('')]).optional().default(''),
+  }),
+  adjustDays: z.object({
+    days: z.coerce.number().int().min(-3650).max(3650).refine((v) => v !== 0, 'Days Cannot Be 0'),
+    note: z.string().trim().max(300).optional().default(''),
+  }),
   objectId,
   password,
   phone,

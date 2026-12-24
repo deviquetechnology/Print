@@ -15,5 +15,6 @@ if (allowed) {
     notify: (n) => ipcRenderer.invoke('desktop:notify', n),
     openSettings: () => ipcRenderer.invoke('desktop:open-settings'),
     reloadApp: () => ipcRenderer.invoke('desktop:reload'),
+    backToJobs: () => ipcRenderer.invoke('desktop:back-to-jobs'),
   });
 }

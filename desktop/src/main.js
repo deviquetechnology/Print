@@ -47,17 +47,29 @@ function createMainWindow() {
     mainWindow.loadFile(path.join(__dirname, 'offline.html'), { query: { url: s.webUrl, error: desc } });
   });
 
-  // Links outside the dashboard open in the normal browser
+  // Links outside the dashboard open in the normal browser. A file preview (blob:) opens in a
+  // child window that always has a Close button / Esc, so the dashboard is never replaced.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('blob:') && isTrusted(url)) {
+      return { action: 'allow', overrideBrowserWindowOptions: { parent: mainWindow, width: 1000, height: 760, autoHideMenuBar: false, title: 'Devique Print – Preview', icon: ICON, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } } };
+    }
     if (!isTrusted(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  mainWindow.webContents.on('did-create-window', (child) => attachCloseControls(child));
   mainWindow.webContents.on('will-navigate', (e, url) => {
+    // never let a file (blob: / data:) replace the dashboard - there would be no way back
+    if (url.startsWith('blob:') || url.startsWith('data:')) { e.preventDefault(); return; }
     if (!isTrusted(url) && !url.startsWith('file:')) {
       e.preventDefault();
       shell.openExternal(url);
     }
   });
+  // Alt+Left / Browser Back mouse button -> back to jobs
+  mainWindow.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.alt && input.key === 'ArrowLeft') { e.preventDefault(); backToJobs(); }
+  });
+  mainWindow.on('app-command', (_e, cmd) => { if (cmd === 'browser-backward') backToJobs(); });
 
   mainWindow.on('close', (e) => {
     if (!quitting && store.read().closeToTray && tray) {
@@ -65,6 +77,35 @@ function createMainWindow() {
       mainWindow.hide();
     }
   });
+}
+
+const dashboardUrl = () => `${store.read().webUrl}/dashboard`;
+
+/** Back To Jobs: from any page the main window can show, return to the dashboard job list */
+function backToJobs() {
+  if (!mainWindow || mainWindow.isDestroyed()) return showMain();
+  const wc = mainWindow.webContents;
+  let onDashboard = false;
+  try { onDashboard = new URL(wc.getURL()).pathname.replace(/\/+$/, '') === '/dashboard'; } catch { /* offline page */ }
+  // on the dashboard the web app handles Back itself (closes preview / print overlay)
+  if (onDashboard) wc.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+  else mainWindow.loadURL(dashboardUrl()).catch(() => {});
+  mainWindow.show();
+  mainWindow.focus();
+  return undefined;
+}
+
+/** Every extra window gets Esc / Ctrl+W to close and a Close menu, then focus returns to the dashboard */
+function attachCloseControls(win) {
+  win.setMenu(Menu.buildFromTemplate([
+    { label: '✕ Close (Esc)', click: () => win.close() },
+    { label: '← Back To Jobs', click: () => { win.close(); backToJobs(); } },
+  ]));
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'Escape' || ((input.control || input.meta) && input.key.toLowerCase() === 'w')) { e.preventDefault(); win.close(); }
+  });
+  win.on('closed', () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus(); });
 }
 
 function openSettings() {
@@ -80,6 +121,10 @@ function openSettings() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   settingsWindow.loadFile(SETTINGS_PAGE);
+  settingsWindow.webContents.on('before-input-event', (e, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') { e.preventDefault(); settingsWindow.close(); }
+  });
+  settingsWindow.on('closed', () => { settingsWindow = null; if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus(); });
   return settingsWindow;
 }
 
@@ -94,6 +139,7 @@ function buildMenu() {
     {
       label: 'App',
       submenu: [
+        { label: 'Back To Jobs', accelerator: 'Alt+Left', click: backToJobs },
         { label: 'Printer Settings', accelerator: 'CmdOrCtrl+,', click: openSettings },
         { label: 'Reload Dashboard', accelerator: 'CmdOrCtrl+R', click: () => mainWindow?.loadURL(`${store.read().webUrl}/dashboard`) },
         { type: 'separator' },
@@ -111,6 +157,7 @@ function buildTray() {
     tray.setToolTip('Devique Print');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open Dashboard', click: showMain },
+      { label: 'Back To Jobs', click: backToJobs },
       { label: 'Printer Settings', click: openSettings },
       { type: 'separator' },
       { label: 'Quit', click: () => { quitting = true; app.quit(); } },
@@ -165,6 +212,7 @@ ipcMain.handle('desktop:notify', guard((_e, n = {}) => {
 }));
 ipcMain.handle('desktop:open-settings', guard(() => { openSettings(); return true; }));
 ipcMain.handle('desktop:reload', guard(() => { mainWindow?.loadURL(`${store.read().webUrl}/dashboard`); return true; }));
+ipcMain.handle('desktop:back-to-jobs', guard(() => { backToJobs(); return true; }));
 
 // ---------------- App lifecycle ----------------
 if (!app.requestSingleInstanceLock()) {

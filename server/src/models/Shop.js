@@ -13,6 +13,32 @@ const shopSchema = new mongoose.Schema(
     subscriptionEndsAt: { type: Date, default: null },
     currentPlan: { type: mongoose.Schema.Types.ObjectId, ref: 'Plan', default: null },
     trialUsed: { type: Boolean, default: false },
+    // Customer pricing + UPI payment, controlled by the shopkeeper
+    pricing: {
+      showPrice: { type: Boolean, default: false },
+      acceptUpi: { type: Boolean, default: false },
+      mode: { type: String, enum: ['simple', 'perSize'], default: 'simple' },
+      // INR per printed page (per side). simple mode uses only A4 + otherSizeExtra
+      rates: {
+        A4: { bwSingle: { type: Number, default: 0 }, bwDouble: { type: Number, default: 0 }, colorSingle: { type: Number, default: 0 }, colorDouble: { type: Number, default: 0 } },
+        A3: { bwSingle: { type: Number, default: 0 }, bwDouble: { type: Number, default: 0 }, colorSingle: { type: Number, default: 0 }, colorDouble: { type: Number, default: 0 } },
+        Legal: { bwSingle: { type: Number, default: 0 }, bwDouble: { type: Number, default: 0 }, colorSingle: { type: Number, default: 0 }, colorDouble: { type: Number, default: 0 } },
+        Letter: { bwSingle: { type: Number, default: 0 }, bwDouble: { type: Number, default: 0 }, colorSingle: { type: Number, default: 0 }, colorDouble: { type: Number, default: 0 } },
+      },
+      otherSizeExtra: { type: Number, default: 0 }, // simple mode: extra per page for A3 / Legal / Letter
+      upiId: { type: String, trim: true, default: '' },
+      upiPayeeName: { type: String, trim: true, default: '' },
+      upiQr: { url: String, publicId: String, resourceType: String, deliveryType: String },
+    },
+    // Default print formatting (shopkeeper never has to touch these)
+    printDefaults: {
+      fontSize: { type: Number, default: 12 },
+      lineHeight: { type: Number, default: 1.5 },
+      margin: { type: String, enum: ['none', 'narrow', 'normal', 'wide'], default: 'normal' },
+      scale: { type: String, enum: ['fit', 'actual', 'custom'], default: 'fit' },
+      customScale: { type: Number, default: 100 },
+      orientation: { type: String, enum: ['auto', 'portrait', 'landscape'], default: 'auto' },
+    },
   },
   { timestamps: true }
 );

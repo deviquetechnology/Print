@@ -2,6 +2,24 @@ const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '..', '.env') });
 
 const list = (v) => (v || '').split(',').map((s) => s.trim()).filter(Boolean);
+/**
+ * PUBLIC_WEB_URL must be just the origin (scheme + host + port), e.g. http://192.168.1.5:5173.
+ * If someone adds a path (e.g. "/printify") we keep only the origin, so the QR is always {origin}/s/{slug}.
+ */
+function toOrigin(value, fallback) {
+  const raw = String(value || fallback || '').trim();
+  try {
+    const u = new URL(raw);
+    if (u.pathname.replace(/\/+$/, '') !== '' || u.search || u.hash) {
+      // eslint-disable-next-line no-console
+      if (process.env.NODE_ENV !== 'test') console.warn(`[env] PUBLIC_WEB_URL "${raw}" has a path; using only the origin "${u.origin}"`);
+    }
+    return u.origin;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
+
 const num = (v, d) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? d : Number(v));
 
 const env = {
@@ -9,8 +27,8 @@ const env = {
   isProd: process.env.NODE_ENV === 'production',
   isTest: process.env.NODE_ENV === 'test',
   port: num(process.env.PORT, 5000),
-  corsOrigins: list(process.env.CORS_ORIGINS || 'http://localhost:5173'),
-  publicWebUrl: (process.env.PUBLIC_WEB_URL || 'http://localhost:5173').replace(/\/$/, ''),
+  corsOrigins: list(process.env.CORS_ORIGINS || 'http://localhost:5173').map((o) => o.replace(/\/+$/, '')),
+  publicWebUrl: toOrigin(process.env.PUBLIC_WEB_URL, 'http://localhost:5173'),
   mongoUri: process.env.MONGODB_URI,
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
@@ -47,4 +65,4 @@ function assertEnv() {
   }
 }
 
-module.exports = { env, assertEnv };
+module.exports = { env, assertEnv, toOrigin };

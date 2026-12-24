@@ -10,6 +10,12 @@ const MAP = {
   created: 'bg-slate-100 text-ink-mute',
   active: 'bg-emerald-50 text-emerald-700',
   suspended: 'bg-red-50 text-red-600',
+  // customer payment status on jobs
+  unpaid: 'bg-red-50 text-red-600',
+  claimed: 'bg-amber-50 text-amber-700',
+  verified: 'bg-emerald-50 text-emerald-700',
+  at_shop: 'bg-brand-50 text-brand-700',
+  none: 'bg-slate-100 text-ink-mute',
 };
 
 export default function StatusBadge({ status, label }) {

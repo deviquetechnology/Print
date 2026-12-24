@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Minus, Plus, Trash2, AlertTriangle } from 'lucide-react';
+import Modal from '../../components/Modal';
 import { api } from '../../lib/api';
 import { dateOnly, dateTime, inr } from '../../lib/format';
 import StatusBadge from '../../components/StatusBadge';
@@ -14,13 +15,33 @@ export default function ShopDetail() {
   const [plans, setPlans] = useState([]);
   const [days, setDays] = useState(30);
   const [planId, setPlanId] = useState('');
+  const [del, setDel] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
   const load = useCallback(() => api(`/admin/shops/${id}`, { auth: 'admin' }).then(setD).catch((e) => toast.error(e.message)), [id]);
   useEffect(() => { load(); api('/admin/plans', { auth: 'admin' }).then((r) => setPlans(r.plans)); }, [load]);
   if (!d) return <Spinner full />;
   const s = d.shop;
 
   const run = async (fn, msg) => { try { await fn(); toast.success(msg); load(); } catch (e) { toast.error(e.message); } };
-  const extend = () => run(() => api(`/admin/shops/${id}/extend`, { method: 'POST', auth: 'admin', body: { days: Number(days) } }), `Extended By ${days} Days`);
+  const adjust = (sign) => {
+    const n = Math.abs(Number(days) || 0);
+    if (!n) return toast.error('Enter Days');
+    if (sign < 0 && !window.confirm(`Remove ${n} Days From ${s.name}? If It Reaches Today, The Plan Expires.`)) return null;
+    return run(() => api(`/admin/shops/${id}/adjust`, { method: 'POST', auth: 'admin', body: { days: sign * n } }), sign > 0 ? `Added ${n} Days` : `Removed ${n} Days`);
+  };
+  const deleteShop = async () => {
+    setDeleting(true);
+    try {
+      const r = await api(`/admin/shops/${id}?confirm=${encodeURIComponent(s.slug)}`, { method: 'DELETE', auth: 'admin' });
+      toast.success(`Shop Deleted · ${r.deleted.jobs} Jobs Removed${r.fileErrors ? ` · ${r.fileErrors} Files Retry Later` : ''}`);
+      navigate('/admin/shops');
+    } catch (e) {
+      toast.error(e.message);
+      setDeleting(false);
+    }
+  };
   const assign = () => planId && run(() => api(`/admin/shops/${id}/assign-plan`, { method: 'POST', auth: 'admin', body: { planId } }), 'Plan Assigned');
   const toggle = () => run(() => api(`/admin/shops/${id}/status`, { method: 'PATCH', auth: 'admin', body: { status: s.status === 'active' ? 'suspended' : 'active' } }), 'Status Updated');
   const webUrl = `${window.location.origin}/s/${s.slug}`;
@@ -52,8 +73,12 @@ export default function ShopDetail() {
         </div>
         <div className="card space-y-4 p-5">
           <div>
-            <label className="label">Extend By Days</label>
-            <div className="flex gap-2"><input type="number" min={1} max={3650} className="input" value={days} onChange={(e) => setDays(e.target.value)} /><button type="button" className="btn-primary" onClick={extend}>Extend</button></div>
+            <label className="label">Membership Days</label>
+            <div className="flex gap-2">
+              <input type="number" min={1} max={3650} className="input" value={days} onChange={(e) => setDays(e.target.value)} />
+              <button type="button" className="btn-primary" title="Add Days" onClick={() => adjust(1)}><Plus size={15} /> Add</button>
+              <button type="button" className="btn-danger" title="Remove Days" onClick={() => adjust(-1)}><Minus size={15} /> Remove</button>
+            </div>
           </div>
           <div>
             <label className="label">Assign Plan</label>
@@ -65,7 +90,7 @@ export default function ShopDetail() {
               <button type="button" className="btn-primary" onClick={assign} disabled={!planId}>Assign</button>
             </div>
           </div>
-          <p className="text-xs text-ink-mute">Days Stack On Top Of The Current End Date.</p>
+          <p className="text-xs text-ink-mute">Added Days Stack On The Current End Date. Removing Never Goes Before Today — If It Reaches Today, The Plan Expires.</p>
         </div>
       </div>
 
@@ -81,6 +106,27 @@ export default function ShopDetail() {
             <tbody className="divide-y divide-slate-100">{d.payments.map((p) => <tr key={p._id}><td className="py-2">{dateOnly(p.createdAt)}</td><td className="uppercase">{p.method}</td><td>{inr(p.amount)}</td><td><StatusBadge status={p.status} /></td></tr>)}</tbody></table>
         </div>
       </div>
+
+      <div className="card mt-6 flex flex-wrap items-center justify-between gap-4 border-red-100 p-5">
+        <div>
+          <h2 className="font-bold text-red-600">Delete Account</h2>
+          <p className="text-sm text-ink-soft">Deletes The Shop, Its Owner Login, All Jobs And Their Files. Payment Records Are Kept (Marked Deleted Shop).</p>
+        </div>
+        <button type="button" className="btn-danger" onClick={() => { setConfirmText(''); setDel(true); }}><Trash2 size={15} /> Delete Shop</button>
+      </div>
+      <Modal open={del} onClose={() => !deleting && setDel(false)} title="Delete This Shop?">
+        <div className="space-y-4">
+          <p className="flex items-start gap-2 rounded-xl bg-red-50 p-3 text-sm text-red-700"><AlertTriangle size={18} className="mt-0.5 shrink-0" /> This Cannot Be Undone. {s.name}, Its Login ({s.owner?.email}), {d.jobsTotal} Jobs And All Uploaded Files Will Be Deleted.</p>
+          <div>
+            <label className="label">Type The Shop Link To Confirm: <span className="font-mono normal-case text-ink">{s.slug}</span></label>
+            <input className="input font-mono" value={confirmText} onChange={(e) => setConfirmText(e.target.value.trim())} placeholder={s.slug} />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-outline" onClick={() => setDel(false)} disabled={deleting}>Cancel</button>
+            <button type="button" className="btn-primary !bg-red-600 hover:!bg-red-700" disabled={confirmText !== s.slug || deleting} onClick={deleteShop}>{deleting ? 'Deleting…' : 'Delete Forever'}</button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

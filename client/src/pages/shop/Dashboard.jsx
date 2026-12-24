@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, MonitorCheck } from 'lucide-react';
+import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, MonitorCheck, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X } from 'lucide-react';
 import { api, downloadBlob } from '../../lib/api';
-import { bytes, fileKind, timeAgo } from '../../lib/format';
-import { desktop, fetchJobFile, printJobFile } from '../../lib/print';
+import { bytes, fileKind, inr, timeAgo } from '../../lib/format';
+import { buildPrintable, desktop, endPrintSession, fetchJobFile, printJobFile, waitForPrintEnd } from '../../lib/print';
+import { PRINT_DEFAULTS, printSummary } from '../../lib/printFormat';
+import { PAYMENT_LABELS } from '../../lib/pricing';
+import PrintSettingsFields from '../../components/PrintSettingsFields';
 import Countdown from '../../components/Countdown';
 import StatusBadge from '../../components/StatusBadge';
 import Empty from '../../components/Empty';
@@ -44,32 +47,195 @@ const optText = (o) => [
 
 function KindIcon({ f }) {
   const k = fileKind(f.mimeType, f.originalName);
-  const I = k === 'pdf' ? FileText : k === 'image' ? ImageIcon : FileType2;
+  const I = k === 'pdf' || k === 'file' ? FileText : k === 'image' ? ImageIcon : FileType2;
   return <I size={18} className={k === 'pdf' ? 'text-red-500' : k === 'image' ? 'text-emerald-600' : 'text-brand-600'} />;
 }
 
-function Preview({ job, file, onClose }) {
-  const [url, setUrl] = useState(null);
+/**
+ * Full screen preview with the print settings applied. Always has "Back To Jobs";
+ * Escape and the browser Back button also close it (it never leaves the dashboard).
+ */
+function Preview({ job, file, onClose, onPrint, onEdit }) {
+  const [view, setView] = useState(null);
   const [err, setErr] = useState('');
+  const backRef = useRef(null);
   useEffect(() => {
     if (!file) return undefined;
-    let u;
-    fetchJobFile(job._id, file._id).then((b) => { u = URL.createObjectURL(b); setUrl(u); }).catch((e) => setErr(e.message));
-    return () => { if (u) URL.revokeObjectURL(u); setUrl(null); setErr(''); };
+    let alive = true; let url; let revoke;
+    fetchJobFile(job._id, file._id)
+      .then((b) => buildPrintable(job, file, b))
+      .then((p) => {
+        if (!alive) return;
+        revoke = p.revoke;
+        if (p.type === 'pdf') { url = URL.createObjectURL(p.blob); setView({ type: 'pdf', url, changed: p.changed }); } else setView(p);
+      })
+      .catch((e) => alive && setErr(e.message));
+    return () => { alive = false; if (url) URL.revokeObjectURL(url); if (revoke) URL.revokeObjectURL(revoke); setView(null); setErr(''); };
   }, [job, file]);
-  const k = file && fileKind(file.mimeType, file.originalName);
+
+  // Browser Back closes the preview instead of leaving the dashboard; Escape closes too
+  useEffect(() => {
+    if (!file) return undefined;
+    window.history.pushState({ dpPreview: true }, '');
+    const onPop = () => onClose(true);
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('keydown', onKey);
+    setTimeout(() => backRef.current?.focus(), 50);
+    return () => { window.removeEventListener('popstate', onPop); window.removeEventListener('keydown', onKey); };
+  }, [file, onClose]);
+
+  if (!file) return null;
   return (
-    <Modal open={!!file} onClose={onClose} title={file?.originalName || ''} wide>
-      {err && <p className="text-sm text-red-600">{err}</p>}
-      {!url && !err && <Spinner full />}
-      {url && k === 'image' && <img src={url} alt="" className="mx-auto max-h-[70vh] rounded-xl" />}
-      {url && k === 'pdf' && <iframe title="preview" src={url} className="h-[70vh] w-full rounded-xl border border-slate-100" />}
-      {url && k === 'doc' && <p className="text-sm text-ink-soft">Word Files Cannot Be Previewed In The Browser. Please Download And Open In MS Word, Or Use The Desktop App.</p>}
+    <div className="fixed inset-0 z-50 flex flex-col bg-slate-100" role="dialog" aria-modal="true" aria-label={`Preview ${file.originalName}`}>
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-3 shadow-soft">
+        <button ref={backRef} type="button" className="btn-primary" onClick={() => onClose()}><ArrowLeft size={16} /> Back To Jobs</button>
+        <div className="min-w-0 flex-1 px-2">
+          <p className="truncate text-sm font-bold">Token #{job.token} · {file.originalName}</p>
+          <p className="truncate text-xs text-ink-mute">{optText(file.options).join(' · ')} · {printSummary(file.print || PRINT_DEFAULTS)}</p>
+        </div>
+        <button type="button" className="btn-outline" onClick={() => onEdit(job, file)}><Pencil size={15} /> Edit</button>
+        <button type="button" className="btn-outline" onClick={() => downloadBlob(`/shop/jobs/${job._id}/files/${file._id}?download=1`, 'shop', file.originalName).catch((e) => toast.error(e.message))}><Download size={15} /> Download</button>
+        <button type="button" className="btn-primary" onClick={() => onPrint(job, file)}><Printer size={15} /> Print</button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto p-4">
+        {err && <p className="text-sm text-red-600">{err}</p>}
+        {!view && !err && <Spinner full />}
+        {view?.type === 'html' && <iframe title="preview" srcDoc={view.html} className="mx-auto block h-full min-h-[70vh] w-full max-w-4xl rounded-xl border border-slate-200 bg-white shadow-soft" />}
+        {view?.type === 'pdf' && <iframe title="preview" src={view.url} className="h-full min-h-[70vh] w-full rounded-xl border border-slate-200 bg-white" />}
+        {view?.type === 'doc' && (
+          <div className="card mx-auto max-w-lg p-6 text-center text-sm text-ink-soft">
+            Word Files Cannot Be Previewed In The Browser. Please Download And Open In MS Word, Or Use The Desktop App (Prints With The Document's Own Formatting).
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Shown while the browser print dialog is open, so there is always a way back */
+function PrintOverlay() {
+  const [s, setS] = useState(null);
+  useEffect(() => {
+    const h = (e) => {
+      const d = e.detail || {};
+      if (d.state === 'start') setS(d);
+      if (d.state === 'end') {
+        setS(null);
+        // return focus to the dashboard / the job that was printed
+        window.focus();
+        const el = d.jobId && document.getElementById(`job-${d.jobId}`);
+        if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus({ preventScroll: true }); }
+      }
+    };
+    const k = (e) => { if (e.key === 'Escape') endPrintSession('back'); };
+    window.addEventListener('dp:print', h);
+    window.addEventListener('keydown', k);
+    return () => { window.removeEventListener('dp:print', h); window.removeEventListener('keydown', k); endPrintSession('unmount'); };
+  }, []);
+  if (!s) return null;
+  return (
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-ink/40 p-4 backdrop-blur-sm">
+      <div className="card w-full max-w-sm p-6 text-center">
+        <Printer className="mx-auto text-brand-600" size={36} />
+        <h3 className="mt-3 text-lg font-bold">Printing{s.step ? ` File ${s.step.index} Of ${s.step.total}` : ''}</h3>
+        <p className="mt-1 truncate text-sm text-ink-soft">{s.title}</p>
+        <p className="mt-2 text-xs text-ink-mute">Finish Or Cancel The Print Window, Then Come Back Here.</p>
+        <div className="mt-5 grid gap-2">
+          {s.step && s.step.index < s.step.total && <button type="button" className="btn-primary" onClick={() => endPrintSession('next')}>Next File</button>}
+          <button type="button" className={s.step && s.step.index < s.step.total ? 'btn-outline' : 'btn-primary'} onClick={() => endPrintSession('back')}><ArrowLeft size={16} /> Back To Jobs</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EditFileModal({ job, file, defaults, onClose, onSaved }) {
+  const [o, setO] = useState(null);
+  const [ps, setPs] = useState({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!file) return;
+    setO({ ...file.options });
+    const ov = {};
+    Object.keys(PRINT_DEFAULTS).forEach((k) => { if (file.printSettings?.[k] !== null && file.printSettings?.[k] !== undefined) ov[k] = file.printSettings[k]; });
+    setPs(ov);
+  }, [file]);
+  if (!file || !o) return null;
+  const set = (patch) => setO({ ...o, ...patch });
+  const save = async () => {
+    setBusy(true);
+    try {
+      const printSettings = {};
+      Object.keys(PRINT_DEFAULTS).forEach((k) => { printSettings[k] = ps[k] ?? null; });
+      const r = await api(`/shop/jobs/${job._id}/files/${file._id}`, { method: 'PATCH', auth: 'shop', body: { options: o, printSettings } });
+      toast.success(r.priceChanged && r.job.amount !== null ? `Saved · New Price ${inr(r.job.amount)}` : 'Print Options Saved');
+      onSaved(r.job);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={!!file} onClose={onClose} title={`Edit · ${file.originalName}`} wide>
+      <div className="space-y-5">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label">Copies</label>
+            <input type="number" min={1} max={500} className="input" value={o.copies} onChange={(e) => set({ copies: Math.min(500, Math.max(1, Number(e.target.value) || 1)) })} />
+          </div>
+          <div>
+            <label className="label">Paper Size</label>
+            <select className="input" value={o.paperSize} onChange={(e) => set({ paperSize: e.target.value })}>
+              {['A4', 'A3', 'A5', 'Letter', 'Legal'].map((x) => <option key={x}>{x}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="label">Colour</label>
+            <div className="seg">{[['bw', 'Black & White'], ['color', 'Colour']].map(([v, l]) => <button type="button" key={v} data-active={o.color === v} onClick={() => set({ color: v })}>{l}</button>)}</div>
+          </div>
+          <div>
+            <label className="label">Sides</label>
+            <div className="seg">{[['single', 'Single Side'], ['double', 'Both Sides']].map(([v, l]) => <button type="button" key={v} data-active={o.sides === v} onClick={() => set({ sides: v })}>{l}</button>)}</div>
+          </div>
+          <div className="sm:col-span-2">
+            <label className="label">Page Range {file.totalPages ? `(Document Has ${file.totalPages}${file.pagesEstimated ? '~' : ''} Pages)` : ''}</label>
+            <input className="input" placeholder="All Pages, Or 1-3,5" value={o.pageRange} onChange={(e) => set({ pageRange: e.target.value.replace(/[^\d,\-\s]/g, '') })} />
+          </div>
+        </div>
+        <div>
+          <h4 className="mb-2 text-sm font-bold">Print Formatting <span className="font-normal text-ink-mute">· Leave On Shop Default Unless Needed</span></h4>
+          <PrintSettingsFields value={ps} onChange={setPs} allowDefault defaults={defaults} />
+          <p className="mt-2 text-xs text-ink-mute">Font Size And Line Height Apply To Text Files. Margins, Scale And Orientation Apply To Photos, Text And PDFs. Word Files Print With Their Own Formatting.</p>
+        </div>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-outline" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save Changes'}</button>
+        </div>
+      </div>
     </Modal>
   );
 }
 
-function JobCard({ job, onChanged, onPreview }) {
+function ScreenshotModal({ job, onClose }) {
+  const [url, setUrl] = useState(null);
+  useEffect(() => {
+    if (!job) return undefined;
+    let u;
+    api(`/shop/jobs/${job._id}/payment-screenshot`, { auth: 'shop', raw: true }).then((r) => r.blob()).then((b) => { u = URL.createObjectURL(b); setUrl(u); }).catch((e) => toast.error(e.message));
+    return () => { if (u) URL.revokeObjectURL(u); setUrl(null); };
+  }, [job]);
+  return (
+    <Modal open={!!job} onClose={onClose} title={job ? `Payment Screenshot · Token #${job.token}` : ''}>
+      {job && <p className="mb-3 text-sm">UTR: <span className="font-mono font-semibold">{job.payment.utr}</span> · Amount {inr(job.amount)}</p>}
+      {url ? <img src={url} alt="Payment Screenshot" className="mx-auto max-h-[65vh] rounded-xl" /> : <Spinner full />}
+      <p className="mt-3 text-xs text-ink-mute">Check The UTR In Your Bank / UPI App Before Clicking Verify.</p>
+    </Modal>
+  );
+}
+
+function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
   const [busy, setBusy] = useState('');
   const act = async (key, fn) => {
     setBusy(key);
@@ -83,12 +249,20 @@ function JobCard({ job, onChanged, onPreview }) {
     } else if (r.silent) toast.success(`Sent To ${r.printer}`);
   });
   const printAll = () => act('printall', async () => {
-    for (const f of job.files) {
+    let stopped = false;
+    for (const [i, f] of job.files.entries()) {
       // eslint-disable-next-line no-await-in-loop
-      const r = await printJobFile(job, f);
+      const r = await printJobFile(job, f, { step: job.files.length > 1 ? { index: i + 1, total: job.files.length } : undefined });
+      // eslint-disable-next-line no-await-in-loop
       if (r.needsDownload) await downloadBlob(`/shop/jobs/${job._id}/files/${f._id}?download=1`, 'shop', f.originalName);
+      if (r.dialog) {
+        // wait until the print window is closed (afterprint) or the shopkeeper clicks Next / Back To Jobs
+        // eslint-disable-next-line no-await-in-loop
+        const reason = await waitForPrintEnd();
+        if (reason === 'back' || reason === 'unmount') { stopped = true; break; }
+      }
     }
-    if (job.status === 'pending') {
+    if (!stopped && job.status === 'pending') {
       await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status: 'printed' } });
       onChanged();
     }
@@ -106,10 +280,17 @@ function JobCard({ job, onChanged, onPreview }) {
     });
   };
   const live = job.downloadable;
+  const pay = job.payment || { status: 'none' };
+  const setPayment = (status) => act(`pay-${status}`, async () => {
+    await api(`/shop/jobs/${job._id}/payment`, { method: 'PATCH', auth: 'shop', body: { status } });
+    if (status === 'verified') toast.success(`Payment ${inr(job.amount)} Verified`);
+    onChanged();
+  });
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
-      className={`card overflow-hidden ${job.status === 'pending' && live ? 'ring-2 ring-amber-200' : ''}`}>
+      id={`job-${job._id}`} tabIndex={-1}
+      className={`card overflow-hidden outline-none focus:ring-4 focus:ring-brand-200 ${job.status === 'pending' && live ? 'ring-2 ring-amber-200' : ''}`}>
       <div className="flex flex-wrap items-start gap-4 p-5">
         <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-brand-600 text-white shadow-soft">
           <div className="text-center leading-none"><p className="text-[10px] font-semibold uppercase text-brand-100">Token</p><p className="font-display text-2xl font-extrabold">#{job.token}</p></div>
@@ -125,6 +306,20 @@ function JobCard({ job, onChanged, onPreview }) {
             {job.customerPhone && <a href={`tel:${job.customerPhone}`} className="flex items-center gap-1 hover:text-brand-700"><Phone size={12} /> {job.customerPhone}</a>}
             <span>{job.files.length} File{job.files.length > 1 ? 's' : ''} · Keep {job.retentionHours === 24 ? '1 Day' : `${job.retentionHours} Hr`}</span>
           </div>
+          {(job.amount !== null && job.amount !== undefined) && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <span className="chip bg-slate-900 text-white"><IndianRupee size={12} />{inr(job.amount).replace('₹', '')}{job.pricePartial ? ' + Word At Shop' : ''}</span>
+              <StatusBadge status={pay.status} label={PAYMENT_LABELS[pay.status]} />
+              {pay.utr && <span className="chip bg-white font-mono text-ink-soft ring-1 ring-slate-200">UTR {pay.utr}</span>}
+              {pay.hasScreenshot && <button type="button" className="chip bg-white text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50" onClick={() => onShot(job)}><Receipt size={12} /> Screenshot</button>}
+              {pay.status !== 'verified' && job.amount > 0 && (
+                <button type="button" className="btn-sm btn-soft" onClick={() => setPayment('verified')} disabled={!!busy}>
+                  <BadgeCheck size={13} /> {pay.status === 'claimed' ? 'Verify Payment' : 'Mark Paid'}
+                </button>
+              )}
+              {pay.status === 'verified' && <button type="button" className="btn-sm btn-outline" onClick={() => setPayment('unpaid')} disabled={!!busy}><X size={12} /> Undo</button>}
+            </div>
+          )}
           {job.note && <p className="mt-2 flex items-start gap-1.5 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-800"><StickyNote size={14} className="mt-0.5 shrink-0" /> {job.note}</p>}
         </div>
         {live && (
@@ -139,15 +334,17 @@ function JobCard({ job, onChanged, onPreview }) {
           <div key={f._id} className="flex flex-wrap items-center gap-3 px-5 py-3">
             <KindIcon f={f} />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-semibold">{f.originalName} <span className="font-normal text-ink-mute">· {bytes(f.size)}</span></p>
+              <p className="truncate text-sm font-semibold">{f.originalName} <span className="font-normal text-ink-mute">· {bytes(f.size)}{f.pages ? ` · ${f.pages}${f.pagesEstimated ? '~' : ''} Page${f.pages > 1 ? 's' : ''}` : ''}{f.price !== null && f.price !== undefined ? ` · ${inr(f.price)}` : ''}</span></p>
               <div className="mt-1 flex flex-wrap gap-1.5">
                 {optText(f.options).map((t, i) => (
                   <span key={t} className={`chip ${i === 1 && f.options.color === 'color' ? 'bg-fuchsia-50 text-fuchsia-700' : 'bg-white text-ink-soft ring-1 ring-slate-200'}`}>{t}</span>
                 ))}
+                {Object.values(f.printSettings || {}).some((x) => x !== null && x !== undefined) && <span className="chip bg-brand-50 text-brand-700">Custom Format</span>}
               </div>
             </div>
             {live ? (
               <div className="flex gap-1">
+                <button type="button" title="Edit Print Options" className="btn-outline btn-sm" onClick={() => onEdit(job, f)}><Pencil size={14} /> Edit</button>
                 <button type="button" title="Preview" className="btn-outline btn-sm" onClick={() => onPreview(job, f)}><Eye size={14} /></button>
                 <button type="button" title="Print" className="btn-outline btn-sm" onClick={() => doPrint(f)} disabled={!!busy}><Printer size={14} /></button>
                 <button type="button" title="Download" className="btn-outline btn-sm" onClick={() => act(`dl-${f._id}`, () => downloadBlob(`/shop/jobs/${job._id}/files/${f._id}?download=1`, 'shop', f.originalName))}><Download size={14} /></button>
@@ -168,9 +365,12 @@ export default function Dashboard() {
   const { shop, refresh } = useOutletContext();
   const [tab, setTab] = useState('active');
   const [jobs, setJobs] = useState(null);
-  const [stats, setStats] = useState({ today: 0, pending: 0 });
+  const [stats, setStats] = useState({ today: 0, pending: 0, earningsToday: 0, dueToday: 0, pricingOn: false });
   const [qr, setQr] = useState(null);
   const [preview, setPreview] = useState({ job: null, file: null });
+  const [edit, setEdit] = useState({ job: null, file: null });
+  const [shot, setShot] = useState(null);
+  const [defaults, setDefaults] = useState(PRINT_DEFAULTS);
   const [printer, setPrinter] = useState(null);
   const seen = useRef(null);
 
@@ -205,8 +405,31 @@ export default function Dashboard() {
 
   useEffect(() => {
     api('/shop/qr', { auth: 'shop' }).then(setQr).catch(() => {});
+    api('/shop/settings', { auth: 'shop' }).then((d) => setDefaults(d.printDefaults)).catch(() => {});
     if (desktop) desktop.getSettings().then((s) => setPrinter(s?.printerName || null)).catch(() => {});
   }, []);
+
+  // fromPop = closed by the browser Back button (history entry already gone)
+  const closePreview = useCallback((fromPop) => {
+    setPreview({ job: null, file: null });
+    if (fromPop !== true && window.history.state?.dpPreview) window.history.back();
+  }, []);
+  const printFromPreview = (job, file) => {
+    closePreview();
+    printJobFile(job, file).then((r) => {
+      if (r.needsDownload) {
+        toast('Word File: Downloading. Print It From MS Word.', { icon: '📄' });
+        downloadBlob(`/shop/jobs/${job._id}/files/${file._id}?download=1`, 'shop', file.originalName);
+      } else if (r.silent) toast.success(`Sent To ${r.printer}`);
+    }).catch((e) => toast.error(e.message));
+  };
+  const onSavedEdit = (job) => {
+    setEdit({ job: null, file: null });
+    setJobs((list) => list?.map((j) => (j._id === job._id ? job : j)));
+    // keep the preview in sync if it is open for this job
+    setPreview((p) => (p.job?._id === job._id ? { job, file: job.files.find((f) => f._id === p.file._id) } : p));
+    load();
+  };
 
   const canNotify = !desktop && 'Notification' in window && Notification.permission === 'default';
 
@@ -228,9 +451,14 @@ export default function Dashboard() {
         </div>
       </div>
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-3">
+      <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="card p-5"><p className="text-xs font-semibold uppercase text-ink-mute">Jobs Today</p><p className="mt-1 font-display text-3xl font-extrabold">{stats.today}</p></div>
         <div className="card p-5"><p className="text-xs font-semibold uppercase text-ink-mute">Pending</p><p className="mt-1 font-display text-3xl font-extrabold text-amber-600">{stats.pending}</p></div>
+        <div className="card p-5">
+          <p className="text-xs font-semibold uppercase text-ink-mute">Today's Earnings</p>
+          <p className="mt-1 font-display text-3xl font-extrabold text-emerald-600">{inr(stats.earningsToday)}</p>
+          <p className="text-xs text-ink-mute">{stats.pricingOn ? `${inr(stats.dueToday)} Not Verified Yet` : <Link to="/dashboard/settings" className="font-semibold text-brand-700">Set Your Rates →</Link>}</p>
+        </div>
         <Link to="/dashboard/qr" className="card flex items-center gap-4 p-4 transition hover:shadow-lift">
           {qr ? <img src={qr.dataUrl} alt="Shop QR" className="h-16 w-16 rounded-lg" /> : <QrCode size={48} className="text-brand-200" />}
           <div className="min-w-0"><p className="text-sm font-bold">Your Shop QR</p><p className="truncate text-xs text-ink-mute">{qr?.url}</p><p className="mt-1 text-xs font-semibold text-brand-700">Print Poster →</p></div>
@@ -251,10 +479,16 @@ export default function Dashboard() {
           </Empty>
         )}
         <AnimatePresence>
-          {jobs?.map((j) => <JobCard key={j._id} job={j} onChanged={load} onPreview={(job, file) => setPreview({ job, file })} />)}
+          {jobs?.map((j) => (
+            <JobCard key={j._id} job={j} onChanged={load} onPreview={(job, file) => setPreview({ job, file })}
+              onEdit={(job, file) => setEdit({ job, file })} onShot={setShot} />
+          ))}
         </AnimatePresence>
       </div>
-      <Preview job={preview.job} file={preview.file} onClose={() => setPreview({ job: null, file: null })} />
+      <Preview job={preview.job} file={preview.file} onClose={closePreview} onPrint={printFromPreview} onEdit={(job, file) => setEdit({ job, file })} />
+      <EditFileModal job={edit.job} file={edit.file} defaults={defaults} onClose={() => setEdit({ job: null, file: null })} onSaved={onSavedEdit} />
+      <ScreenshotModal job={shot} onClose={() => setShot(null)} />
+      <PrintOverlay />
     </div>
   );
 }
