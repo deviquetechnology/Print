@@ -1,0 +1,46 @@
+{
+  "name": "devique-print-desktop",
+  "productName": "Devique Print",
+  "version": "1.0.0",
+  "description": "Devique Print desktop app for shopkeepers - silent printing and new job alerts",
+  "author": "Devique Technology <info@deviquetechnology.in>",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dev": "cross-env DEVIQUE_WEB_URL=http://localhost:5173 electron .",
+    "dist": "electron-builder --win nsis --x64",
+    "dist:portable": "electron-builder --win portable --x64",
+    "check": "node --check src/main.js && node --check src/preload.js && node --check src/printing.js && node --check src/store.js"
+  },
+  "dependencies": {
+    "pdf-to-printer": "^5.6.0"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "in.deviquetechnology.print",
+    "productName": "Devique Print",
+    "copyright": "Copyright © Devique Technology",
+    "directories": { "output": "release", "buildResources": "build" },
+    "files": ["src/**/*", "config.json", "build/icon.png", "package.json"],
+    "asarUnpack": ["node_modules/pdf-to-printer/dist/**"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "artifactName": "Devique-Print-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Devique Print"
+    },
+    "publish": null
+  }
+}

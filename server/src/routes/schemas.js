@@ -1,0 +1,117 @@
+const { z } = require('zod');
+
+const objectId = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid Id');
+const password = z
+  .string()
+  .min(8, 'Min 8 Characters')
+  .max(72)
+  .regex(/[A-Za-z]/, 'Must Contain A Letter')
+  .regex(/[0-9]/, 'Must Contain A Number');
+const phone = z
+  .string()
+  .trim()
+  .transform((v) => v.replace(/[\s-]/g, '').replace(/^(\+91|91)(?=\d{10}$)/, ''))
+  .refine((v) => v === '' || /^[6-9]\d{9}$/.test(v), 'Enter A Valid 10 Digit Mobile Number');
+const optionalDate = z
+  .union([z.string(), z.null()])
+  .optional()
+  .transform((v) => (v ? new Date(v) : null))
+  .refine((d) => d === null || !Number.isNaN(d.getTime()), 'Invalid Date');
+const pageRange = z
+  .string()
+  .trim()
+  .max(60)
+  .refine((v) => v === '' || /^\d+(\s*-\s*\d+)?(\s*,\s*\d+(\s*-\s*\d+)?)*$/.test(v), 'Page Range Like 1-3,5');
+
+const printOptions = z.object({
+  copies: z.coerce.number().int().min(1).max(500).default(1),
+  color: z.enum(['bw', 'color']).default('bw'),
+  sides: z.enum(['single', 'double']).default('single'),
+  pageRange: pageRange.default(''),
+  paperSize: z.enum(['A4', 'A3', 'A5', 'Letter', 'Legal']).default('A4'),
+});
+
+module.exports = {
+  z,
+  objectId,
+  password,
+  phone,
+  optionalDate,
+  printOptions,
+  register: z.object({
+    shopName: z.string().trim().min(2).max(100),
+    name: z.string().trim().min(2).max(80),
+    email: z.string().trim().toLowerCase().email(),
+    phone: phone.optional().default(''),
+    password,
+    city: z.string().trim().max(60).optional().default(''),
+    address: z.string().trim().max(250).optional().default(''),
+  }),
+  login: z.object({
+    email: z.string().trim().toLowerCase().email(),
+    password: z.string().min(1).max(100),
+    role: z.enum(['superadmin', 'shopkeeper']).optional(),
+  }),
+  changePassword: z.object({ currentPassword: z.string().min(1).max(100), newPassword: password }),
+  jobCreate: z.object({
+    customerName: z.string().trim().max(60).optional().default(''),
+    customerPhone: phone.optional().default(''),
+    note: z.string().trim().max(500).optional().default(''),
+    retentionHours: z.coerce.number().refine((v) => [1, 6, 12, 24].includes(v), 'Choose 1, 6, 12 Or 24 Hours').default(24),
+    options: z.string().max(20000).optional().default('[]'),
+  }),
+  plan: z.object({
+    name: z.string().trim().min(2).max(60),
+    priceInr: z.coerce.number().min(0).max(1000000),
+    durationDays: z.coerce.number().int().min(1).max(3650),
+    features: z.string().max(2000).optional().default(''),
+    trialDays: z.coerce.number().int().min(0).max(90).optional().default(0),
+    active: z.boolean().optional().default(true),
+    sortOrder: z.coerce.number().int().optional().default(0),
+  }),
+  coupon: z.object({
+    code: z.string().trim().toUpperCase().regex(/^[A-Z0-9_-]{3,30}$/, '3-30 Letters / Numbers'),
+    percent: z.coerce.number().int().min(1).max(100),
+    maxUses: z.coerce.number().int().min(0).max(1000000).optional().default(0),
+    validTill: optionalDate,
+    active: z.boolean().optional().default(true),
+  }),
+  codeGenerate: z.object({
+    planId: objectId,
+    count: z.coerce.number().int().min(1).max(500),
+    maxUses: z.coerce.number().int().min(1).max(10000).default(1),
+    expiresAt: optionalDate,
+    prefix: z.string().trim().toUpperCase().regex(/^[A-Z0-9]{2,6}$/).optional().default('DVQ'),
+    note: z.string().trim().max(200).optional().default(''),
+  }),
+  quote: z.object({ planId: objectId, couponCode: z.string().trim().max(30).optional().default('') }),
+  upiPayment: z.object({
+    planId: objectId,
+    couponCode: z.string().trim().max(30).optional().default(''),
+    utr: z.string().trim().regex(/^[A-Za-z0-9]{6,30}$/, 'Enter A Valid UTR / Transaction Id'),
+  }),
+  redeem: z.object({ code: z.string().trim().toUpperCase().min(4).max(40) }),
+  razorpayVerify: z.object({
+    razorpay_order_id: z.string().min(5).max(60),
+    razorpay_payment_id: z.string().min(5).max(60),
+    razorpay_signature: z.string().min(10).max(200),
+  }),
+  settings: z.object({
+    razorpayEnabled: z.boolean().optional(),
+    upiEnabled: z.boolean().optional(),
+    codeEnabled: z.boolean().optional(),
+    upiId: z.string().trim().max(60).refine((v) => v === '' || /^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(v), 'Invalid UPI Id').optional(),
+    upiPayeeName: z.string().trim().max(60).optional(),
+    supportPhone: z.string().trim().max(20).optional(),
+    supportEmail: z.union([z.string().trim().email(), z.literal('')]).optional(),
+  }),
+  extend: z.object({ days: z.coerce.number().int().min(1).max(3650), note: z.string().trim().max(300).optional().default('') }),
+  assignPlan: z.object({ planId: objectId, note: z.string().trim().max(300).optional().default('') }),
+  reject: z.object({ reason: z.string().trim().min(3).max(300) }),
+  shopProfile: z.object({
+    name: z.string().trim().min(2).max(100).optional(),
+    phone: phone.optional(),
+    address: z.string().trim().max(250).optional(),
+    city: z.string().trim().max(60).optional(),
+  }),
+};

@@ -1,0 +1,53 @@
+const jwt = require('jsonwebtoken');
+const { env } = require('../config/env');
+const { HttpError, asyncHandler } = require('../utils/http');
+const { User, Shop } = require('../models');
+
+function signToken(user) {
+  return jwt.sign({ sub: String(user._id), role: user.role }, env.jwtSecret, { expiresIn: env.jwtExpiresIn });
+}
+
+const requireAuth = asyncHandler(async (req, _res, next) => {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) throw new HttpError(401, 'Please Login', 'UNAUTHENTICATED');
+  let payload;
+  try {
+    payload = jwt.verify(token, env.jwtSecret);
+  } catch {
+    throw new HttpError(401, 'Session Expired, Please Login Again', 'UNAUTHENTICATED');
+  }
+  const user = await User.findById(payload.sub);
+  if (!user || !user.active) throw new HttpError(401, 'Account Not Found Or Disabled', 'UNAUTHENTICATED');
+  req.user = user;
+  next();
+});
+
+const requireRole = (...roles) => (req, _res, next) => {
+  if (!req.user || !roles.includes(req.user.role)) return next(new HttpError(403, 'Not Allowed', 'FORBIDDEN'));
+  return next();
+};
+
+// Loads req.shop for shopkeepers. Suspended shops are blocked everywhere except /me.
+const loadShop = asyncHandler(async (req, _res, next) => {
+  const shop = await Shop.findOne({ _id: req.user.shop, owner: req.user._id });
+  if (!shop) throw new HttpError(404, 'Shop Not Found', 'SHOP_NOT_FOUND');
+  req.shop = shop;
+  next();
+});
+
+const requireNotSuspended = (req, _res, next) => {
+  if (req.shop.status === 'suspended') {
+    return next(new HttpError(403, 'Your Shop Is Suspended. Please Contact Support.', 'SHOP_SUSPENDED'));
+  }
+  return next();
+};
+
+const requireActiveSubscription = (req, _res, next) => {
+  if (!req.shop.hasActiveSubscription()) {
+    return next(new HttpError(402, 'Subscription Expired', 'SUBSCRIPTION_EXPIRED'));
+  }
+  return next();
+};
+
+module.exports = { signToken, requireAuth, requireRole, loadShop, requireNotSuspended, requireActiveSubscription };

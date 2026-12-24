@@ -1,0 +1,71 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Printer Settings</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  *{box-sizing:border-box} body{font-family:"Segoe UI",Inter,Arial,sans-serif;margin:0;padding:24px;background:#fff;color:#0F1B3D}
+  h1{font-size:20px;margin:0 0 4px} p.s{color:#4A5677;margin:0 0 20px;font-size:13px}
+  label{display:block;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#4A5677;margin:16px 0 6px}
+  select,input[type=text]{width:100%;padding:10px 12px;border:1px solid #E2E8F0;border-radius:12px;font-size:14px;outline:none}
+  select:focus,input:focus{border-color:#599AFF;box-shadow:0 0 0 4px #D9E8FF}
+  .row{display:flex;gap:8px;align-items:center} .chk{display:flex;gap:10px;align-items:center;margin-top:14px;font-size:14px;font-weight:600}
+  button{border:0;border-radius:12px;padding:10px 16px;font-weight:600;font-size:14px;cursor:pointer}
+  .p{background:#1B55F5;color:#fff} .o{background:#EEF5FF;color:#1442E1} .f{width:100%;margin-top:22px;padding:13px}
+  .msg{margin-top:12px;font-size:13px;min-height:18px} .ok{color:#059669} .err{color:#DC2626}
+  .hint{font-size:12px;color:#8A94AE;margin-top:6px}
+</style>
+</head>
+<body>
+  <h1>Printer Settings</h1>
+  <p class="s">Choose The Printer For One Click Silent Printing.</p>
+
+  <label>Printer</label>
+  <div class="row"><select id="printer"></select><button class="o" id="refresh" title="Refresh">↻</button></div>
+  <div class="row" style="margin-top:8px"><button class="o" id="test">Print Test Page</button></div>
+
+  <div class="chk"><input type="checkbox" id="silent"> <span>Silent Print (No Print Dialog)</span></div>
+  <div class="chk"><input type="checkbox" id="notify"> <span>Desktop Notification On New Job</span></div>
+  <div class="chk"><input type="checkbox" id="tray"> <span>Keep Running In Tray When Closed</span></div>
+
+  <label>Dashboard Web URL</label>
+  <input type="text" id="webUrl" placeholder="https://print.deviquetechnology.in" />
+  <div class="hint">Your Devique Print Website Address (Without /dashboard).</div>
+
+  <button class="p f" id="save">Save Settings</button>
+  <div class="msg" id="msg"></div>
+  <div class="hint">PDF Silent Print Uses Built-In SumatraPDF. Word Files Need MS Word Installed.</div>
+
+<script>
+  const d = window.deviqueDesktop;
+  const $ = (id) => document.getElementById(id);
+  const msg = (t, ok = true) => { const m = $('msg'); m.textContent = t; m.className = 'msg ' + (ok ? 'ok' : 'err'); };
+  async function loadPrinters(selected) {
+    const list = await d.getPrinters();
+    const sel = $('printer');
+    sel.innerHTML = '<option value="">— Select Printer —</option>' + list.map((p) => `<option value="${p.name.replace(/"/g, '&quot;')}">${p.displayName}${p.isDefault ? ' (Default)' : ''}</option>`).join('');
+    sel.value = selected || '';
+  }
+  (async () => {
+    const s = await d.getSettings();
+    $('silent').checked = s.silent; $('notify').checked = s.notify; $('tray').checked = s.closeToTray; $('webUrl').value = s.webUrl;
+    await loadPrinters(s.printerName);
+  })();
+  $('refresh').onclick = async () => loadPrinters($('printer').value);
+  $('test').onclick = async () => {
+    if (!$('printer').value) return msg('Select A Printer First', false);
+    msg('Printing Test Page…');
+    const r = await d.testPrint($('printer').value);
+    r.ok ? msg('Test Page Sent ✔') : msg(r.error || 'Print Failed', false);
+  };
+  $('save').onclick = async () => {
+    try {
+      await d.saveSettings({ printerName: $('printer').value, silent: $('silent').checked, notify: $('notify').checked, closeToTray: $('tray').checked, webUrl: $('webUrl').value.trim() });
+      msg('Saved ✔');
+      setTimeout(() => window.close(), 700);
+    } catch (e) { msg(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), false); }
+  };
+</script>
+</body>
+</html>

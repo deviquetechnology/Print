@@ -1,0 +1,72 @@
+const express = require('express');
+const S = require('./schemas');
+const { validate } = require('../utils/validate');
+const { asyncHandler, HttpError } = require('../utils/http');
+const { slugify, randomCode } = require('../utils/codes');
+const { authLimiter } = require('../middleware/rateLimit');
+const { signToken, requireAuth } = require('../middleware/auth');
+const { User, Shop } = require('../models');
+const { subscriptionStatus } = require('../services/subscription');
+
+const router = express.Router();
+
+async function uniqueSlug(name) {
+  const base = slugify(name) || 'shop';
+  for (let i = 0; i < 20; i += 1) {
+    const slug = i === 0 ? base : `${base}-${randomCode(4).toLowerCase()}`;
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await Shop.exists({ slug }))) return slug;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+const publicShop = (shop) => shop && {
+  id: shop._id, name: shop.name, slug: shop.slug, phone: shop.phone, address: shop.address, city: shop.city,
+  status: shop.status, subscription: subscriptionStatus(shop), currentPlan: shop.currentPlan, trialUsed: shop.trialUsed,
+};
+
+router.post('/register', authLimiter, validate(S.register), asyncHandler(async (req, res) => {
+  const { shopName, name, email, phone, password, city, address } = req.body;
+  if (await User.exists({ email })) throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
+  const user = new User({ name, email, phone, role: 'shopkeeper' });
+  await user.setPassword(password);
+  const shop = new Shop({ name: shopName, slug: await uniqueSlug(shopName), owner: user._id, phone, city, address });
+  user.shop = shop._id;
+  await user.save();
+  try {
+    await shop.save();
+  } catch (e) {
+    await User.deleteOne({ _id: user._id });
+    throw e;
+  }
+  res.status(201).json({ token: signToken(user), user, shop: publicShop(shop) });
+}));
+
+router.post('/login', authLimiter, validate(S.login), asyncHandler(async (req, res) => {
+  const { email, password, role } = req.body;
+  const user = await User.findOne({ email }).select('+passwordHash');
+  if (!user || !(await user.checkPassword(password))) throw new HttpError(401, 'Wrong Email Or Password', 'BAD_LOGIN');
+  if (!user.active) throw new HttpError(403, 'Account Disabled', 'DISABLED');
+  if (role && user.role !== role) throw new HttpError(403, 'Not Allowed Here', 'WRONG_ROLE');
+  user.lastLoginAt = new Date();
+  await user.save();
+  const shop = user.shop ? await Shop.findById(user.shop) : null;
+  res.json({ token: signToken(user), user, shop: publicShop(shop) });
+}));
+
+router.get('/me', requireAuth, asyncHandler(async (req, res) => {
+  const shop = req.user.shop ? await Shop.findById(req.user.shop).populate('currentPlan', 'name') : null;
+  res.json({ user: req.user, shop: publicShop(shop) });
+}));
+
+router.post('/change-password', authLimiter, requireAuth, validate(S.changePassword), asyncHandler(async (req, res) => {
+  const user = await User.findById(req.user._id).select('+passwordHash');
+  if (!(await user.checkPassword(req.body.currentPassword))) throw new HttpError(400, 'Current Password Is Wrong', 'BAD_PASSWORD');
+  if (req.body.currentPassword === req.body.newPassword) throw new HttpError(400, 'New Password Must Be Different', 'SAME_PASSWORD');
+  await user.setPassword(req.body.newPassword);
+  await user.save();
+  res.json({ ok: true });
+}));
+
+module.exports = router;
+module.exports.publicShop = publicShop;

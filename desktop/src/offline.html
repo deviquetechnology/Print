@@ -1,0 +1,7 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Devique Print</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>body{font-family:Segoe UI,Arial,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#F4F8FF;color:#0F1B3D}.c{text-align:center;max-width:420px}h1{color:#1B55F5}button{background:#1B55F5;color:#fff;border:0;border-radius:12px;padding:12px 22px;font-weight:600;cursor:pointer}p{color:#4A5677}</style></head>
+<body><div class="c"><h1>Cannot Reach Devique Print</h1><p id="m">Please Check Your Internet Connection.</p><button onclick="location.href=new URLSearchParams(location.search).get('url')+'/dashboard'">Try Again</button></div>
+<script>const q=new URLSearchParams(location.search);document.getElementById('m').textContent='Could Not Open '+q.get('url')+' ('+(q.get('error')||'Network Error')+'). Check Internet Or Web URL In Printer Settings (Ctrl + ,).';</script>
+</body></html>

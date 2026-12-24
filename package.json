@@ -1,0 +1,16 @@
+{
+  "name": "devique-print",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Devique Print by Devique Technology - QR print service SaaS for xerox and print shops",
+  "scripts": {
+    "install:all": "npm install --prefix server && npm install --prefix client",
+    "dev:server": "npm run dev --prefix server",
+    "dev:client": "npm run dev --prefix client",
+    "seed": "npm run seed --prefix server",
+    "build:client": "npm run build --prefix client",
+    "smoke": "npm run smoke --prefix server",
+    "desktop": "npm start --prefix desktop",
+    "desktop:exe": "npm run dist --prefix desktop"
+  }
+}
