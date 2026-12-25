@@ -17,6 +17,8 @@ const shopSchema = new mongoose.Schema(
     pricing: {
       showPrice: { type: Boolean, default: false },
       acceptUpi: { type: Boolean, default: false },
+      // when the customer sees the price + Pay button: right after upload, or only after the shop prints
+      paymentWhen: { type: String, enum: ['upload', 'after_print'], default: 'upload' },
       mode: { type: String, enum: ['simple', 'perSize'], default: 'simple' },
       // INR per printed page (per side). simple mode uses only A4 + otherSizeExtra
       rates: {
@@ -28,7 +30,7 @@ const shopSchema = new mongoose.Schema(
       otherSizeExtra: { type: Number, default: 0 }, // simple mode: extra per page for A3 / Legal / Letter
       upiId: { type: String, trim: true, default: '' },
       upiPayeeName: { type: String, trim: true, default: '' },
-      upiQr: { url: String, publicId: String, resourceType: String, deliveryType: String },
+      upiQr: { url: String, publicId: String, storageProvider: String, filePath: String, resourceType: String, deliveryType: String },
     },
     // Default print formatting (shopkeeper never has to touch these)
     printDefaults: {

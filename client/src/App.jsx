@@ -12,7 +12,6 @@ const Dashboard = lazy(() => import('./pages/shop/Dashboard'));
 const QrPage = lazy(() => import('./pages/shop/QrPage'));
 const Billing = lazy(() => import('./pages/shop/Billing'));
 const ShopSettings = lazy(() => import('./pages/shop/Settings'));
-const AdminLogin = lazy(() => import('./pages/admin/Login'));
 const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
 const AdminStats = lazy(() => import('./pages/admin/Stats'));
 const AdminShops = lazy(() => import('./pages/admin/Shops'));
@@ -38,7 +37,7 @@ export default function App() {
           <Route path="billing" element={<Billing />} />
           <Route path="settings" element={<ShopSettings />} />
         </Route>
-        <Route path="/admin/login" element={<AdminLogin />} />
+        <Route path="/admin/login" element={<Navigate to="/login" replace />} />
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<AdminStats />} />
           <Route path="shops" element={<AdminShops />} />

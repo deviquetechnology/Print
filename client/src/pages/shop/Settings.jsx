@@ -23,6 +23,23 @@ function RateInput({ value, onChange }) {
   );
 }
 
+/** Simple way: one B&W price + one Colour price per page, fills the whole rate card */
+function QuickRates({ onApply }) {
+  const [bw, setBw] = useState(5);
+  const [color, setColor] = useState(10);
+  return (
+    <div className="mb-5 rounded-2xl bg-brand-50/70 p-4 ring-1 ring-brand-100">
+      <p className="text-sm font-bold">Quick Price Per Page</p>
+      <p className="mb-3 text-xs text-ink-soft">Type Your Price Once, Click Apply, Then Save. You Can Still Fine Tune The Table Below.</p>
+      <div className="flex flex-wrap items-end gap-3">
+        <div className="w-28"><label className="label">B&W Page</label><RateInput value={bw} onChange={setBw} /></div>
+        <div className="w-28"><label className="label">Colour Page</label><RateInput value={color} onChange={setColor} /></div>
+        <button type="button" className="btn-primary" onClick={() => onApply(bw, color)}>Apply To Rate Card</button>
+      </div>
+    </div>
+  );
+}
+
 function PricingCard() {
   const [p, setP] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -37,7 +54,7 @@ function PricingCard() {
   const save = async (patch = {}) => {
     setBusy(true);
     try {
-      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', ...patch };
+      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, paymentWhen: p.paymentWhen || 'upload', mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', ...patch };
       const d = await api('/shop/pricing', { method: 'PUT', auth: 'shop', body });
       setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } });
       toast.success('Pricing Saved');
@@ -69,6 +86,13 @@ function PricingCard() {
     <div className="card p-6" id="pricing">
       <div className="mb-1 flex items-center gap-2"><IndianRupee size={18} className="text-brand-600" /><h2 className="font-bold">Pricing & Customer Payment</h2></div>
       <p className="mb-5 text-sm text-ink-soft">Rate Per Printed Page. Customers See A Live Price (Pages × Copies × Rate). The Server Always Recalculates The Price.</p>
+
+      <QuickRates onApply={(bw, color) => {
+        const rates = { ...p.rates };
+        sizes.forEach((size) => { rates[size] = { ...rates[size], bwSingle: bw, bwDouble: bw, colorSingle: color, colorDouble: color }; });
+        setP({ ...p, rates });
+        toast.success('Rates Filled. Press Save Pricing To Apply.');
+      }} />
 
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <span className="label mb-0">Rate Card</span>
@@ -104,6 +128,20 @@ function PricingCard() {
       <div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
         <div className="space-y-1"><Toggle checked={!!p.showPrice} onChange={(v) => setP({ ...p, showPrice: v })} label="Show Price To Customer" /><p className="pl-14 text-xs text-ink-mute">Live Price On The Upload Page.</p></div>
         <div className="space-y-1"><Toggle checked={!!p.acceptUpi} onChange={(v) => setP({ ...p, acceptUpi: v })} label="Accept Online Payment (UPI)" /><p className="pl-14 text-xs text-ink-mute">Customer Pays After Upload. You Verify.</p></div>
+      </div>
+
+      <div className="mt-5 rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
+        <p className="label mb-2">When Should The Customer See The Price & Pay Button?</p>
+        <div className="seg w-full sm:w-auto">
+          <button type="button" data-active={(p.paymentWhen || 'upload') === 'upload'} onClick={() => setP({ ...p, paymentWhen: 'upload' })}>Right After Upload</button>
+          <button type="button" data-active={p.paymentWhen === 'after_print'} onClick={() => setP({ ...p, paymentWhen: 'after_print' })}>After Print Is Complete</button>
+        </div>
+        <p className="mt-2 text-xs text-ink-mute">
+          {p.paymentWhen === 'after_print'
+            ? 'Customer Sees "Price After Printing". When You Click Print / Mark Printed, The Amount And Pay Button Appear On Their Phone Instantly.'
+            : 'Customer Sees The Price And Can Pay As Soon As The Files Are Uploaded.'}
+          {' '}You Can Also Type A Final Amount By Hand On Any Job (Set Amount / Change Amount On The Dashboard).
+        </p>
       </div>
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">

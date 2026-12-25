@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode } from 'lucide-react';
-import { api, API_BASE, assetUrl } from '../lib/api';
+import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode } from 'lucide-react';
+import { api, API_BASE, assetUrl, newIdempotencyKey } from '../lib/api';
+import { connectSocket, browserNotify, askNotifyPermission, ding } from '../lib/socket';
 import { bytes, fileKind, inr } from '../lib/format';
 import { countFilePages, pagesInRange, rateFor, round2, upiApps } from '../lib/pricing';
 import Spinner from '../components/Spinner';
@@ -198,33 +199,90 @@ function PayPanel({ order, data, onUpdate }) {
   );
 }
 
-function uploadWithProgress(url, form, onProgress) {
+const STALL_MS = 90000; // no upload progress / no answer for 90s -> abort and retry
+
+function uploadOnce(url, form, idemKey, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
-    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
+    xhr.setRequestHeader('Idempotency-Key', idemKey);
+    let stall;
+    const arm = () => { clearTimeout(stall); stall = setTimeout(() => xhr.abort(), STALL_MS); };
+    const fail = (msg, retry, status = 0) => { clearTimeout(stall); const e = new Error(msg); e.retry = retry; e.status = status; reject(e); };
+    xhr.upload.onprogress = (e) => { arm(); if (e.lengthComputable) onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100))); };
+    xhr.upload.onload = () => { arm(); onProgress(100); };
     xhr.onload = () => {
+      clearTimeout(stall);
       let data = {};
       try { data = JSON.parse(xhr.responseText); } catch { /* ignore */ }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else reject(new Error(data.error || 'Upload Failed. Please Try Again.'));
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      const retry = xhr.status >= 502 || xhr.status === 0 || ['IDEMPOTENCY_RETRY', 'IDEMPOTENCY_IN_PROGRESS', 'STORAGE_ERROR', 'ABORTED'].includes(data.code);
+      return fail(data.error || (xhr.status >= 502 ? 'Server Is Starting. Retrying…' : 'Upload Failed. Please Try Again.'), retry, xhr.status);
     };
-    xhr.onerror = () => reject(new Error('Network Error. Please Check Your Internet.'));
+    xhr.onerror = () => fail('Network Error. Please Check Your Internet.', true);
+    xhr.onabort = () => fail('Server Is Taking Too Long.', true);
+    arm();
     xhr.send(form);
   });
+}
+
+/** Same Idempotency-Key on every retry -> the server creates the job only once. */
+async function uploadWithRetry(url, form, idemKey, onProgress, onRetry) {
+  const MAX = 4;
+  for (let i = 1; ; i += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await uploadOnce(url, form, idemKey, onProgress);
+    } catch (e) {
+      if (!e.retry || i >= MAX) throw e;
+      onRetry(i, e);
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 2000 * i));
+    }
+  }
+}
+
+/** Wakes a sleeping Render instance before the big upload. */
+async function wakeServer(onSlow) {
+  const t = setTimeout(onSlow, 3000);
+  try { await api('/health'); } catch { /* upload retry handles it */ } finally { clearTimeout(t); }
 }
 
 function Success({ order, onNew }) {
   const [data, setData] = useState(order);
   const [tick, setTick] = useState(0);
+  const [live, setLive] = useState(false);
+  const [flash, setFlash] = useState(null); // last live message from the shop
   const status = data.status || 'pending';
   useEffect(() => {
     let alive = true;
     const poll = () => api(`/public/jobs/${order.jobId}?key=${order.accessKey}`).then((d) => alive && setData((x) => ({ ...x, ...d }))).catch(() => {});
     poll();
-    const t = setInterval(poll, 10000);
+    const t = setInterval(() => { if (!live) poll(); }, 10000); // fallback only while live is down
     return () => { alive = false; clearInterval(t); };
-  }, [order, tick]);
+  }, [order, tick, live]);
+
+  // Real-time: shop clicks Print / Done / changes price -> this page updates instantly
+  useEffect(() => {
+    askNotifyPermission();
+    const sock = connectSocket({ jobId: order.jobId, key: order.accessKey });
+    sock.on('connect', () => setLive(true));
+    sock.on('disconnect', () => setLive(false));
+    sock.on('job:status', (e) => {
+      ding();
+      if (navigator.vibrate) navigator.vibrate([180, 80, 180]);
+      const title = e.status === 'printed' ? `Token #${e.token} Printed!` : `Token #${e.token}`;
+      setFlash({ status: e.status, text: e.message });
+      if (!browserNotify(title, e.message) || !document.hidden) toast.success(e.message, { icon: e.status === 'printed' ? '🖨️' : '✅', duration: 7000 });
+      setTick((n) => n + 1);
+    });
+    sock.on('job:updated', (e) => {
+      if (e.what === 'price' && e.amount > 0) toast(`Shop Updated Your Total: ${inr(e.amount)}`, { icon: '💰' });
+      if (e.what === 'payment' && e.payment === 'verified') toast.success('Payment Verified By Shop. Thank You!');
+      setTick((n) => n + 1);
+    });
+    return () => sock.disconnect();
+  }, [order]);
   const label = { pending: 'Waiting For Print', printed: 'Printed', done: 'Completed', expired: 'Expired', deleted: 'Removed By Shop' }[status] || status;
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="card p-7 text-center">
@@ -235,8 +293,18 @@ function Success({ order, onNew }) {
         <p className="text-xs font-semibold uppercase tracking-widest text-brand-100">Token</p>
         <p className="font-display text-6xl font-extrabold">#{order.token}</p>
       </div>
+      <AnimatePresence>
+        {flash && (flash.status === 'printed' || flash.status === 'done') && (
+          <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+            className="mx-auto mt-5 flex max-w-sm items-center gap-3 rounded-2xl bg-emerald-50 p-4 text-left ring-1 ring-emerald-200">
+            <Printer className="shrink-0 text-emerald-600" size={26} />
+            <p className="text-sm font-semibold text-emerald-800">{flash.text}</p>
+          </motion.div>
+        )}
+      </AnimatePresence>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-sm">
-        <span className="chip bg-brand-50 text-brand-700">{label}</span>
+        <span className={`chip ${status === 'printed' || status === 'done' ? 'bg-emerald-50 text-emerald-700' : 'bg-brand-50 text-brand-700'}`}>{label}</span>
+        <span className={`chip ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}><BellRing size={12} /> {live ? 'Live Updates On' : 'Connecting…'}</span>
         <span className="chip bg-slate-100 text-ink-soft"><Clock size={12} /> Auto Delete: {new Date(order.expiresAt).toLocaleString('en-IN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</span>
       </div>
       {data.showPrice && data.breakdown?.length > 0 && (
@@ -248,6 +316,12 @@ function Success({ order, onNew }) {
             </div>
           ))}
           <div className="flex justify-between border-t border-slate-100 pt-1 font-bold"><span>Total</span><span>{inr(data.amount)}{data.pricePartial ? ' +' : ''}</span></div>
+        </div>
+      )}
+      {data.payment?.afterPrint && (
+        <div className="mx-auto mt-5 flex max-w-sm items-center gap-3 rounded-2xl bg-slate-50 p-4 text-left ring-1 ring-slate-200">
+          <Wallet className="shrink-0 text-brand-600" size={24} />
+          <p className="text-sm text-ink-soft">The Shop Will Show Your Total And Payment Option Here As Soon As Your Files Are Printed. Keep This Page Open.</p>
         </div>
       )}
       <div className="mt-5"><PayPanel order={order} data={data} onUpdate={() => setTick((n) => n + 1)} /></div>
@@ -264,6 +338,9 @@ export default function UploadPage() {
   const [items, setItems] = useState([]);
   const [form, setForm] = useState({ customerName: '', customerPhone: '', note: '', retentionHours: 24 });
   const [progress, setProgress] = useState(null);
+  const [phase, setPhase] = useState('');
+  const sendingRef = useRef(false); // blocks double / triple taps before React re-renders
+  const idemRef = useRef(null); // one key per set of files, reused by retries
   const [order, setOrder] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(`dp_order_${slug}`)); } catch { return null; }
   });
@@ -289,7 +366,9 @@ export default function UploadPage() {
     }
     setItems(next);
   };
-  const pricing = info?.pricing;
+  useEffect(() => { if (!sendingRef.current) idemRef.current = null; }, [items]); // files / options changed -> new order
+  // shop chose "payment after print": no price on the upload page, it appears after printing
+  const pricing = info?.pricing?.paymentWhen === 'after_print' ? { ...info.pricing, showPrice: false } : info?.pricing;
   const estimates = items.map((it) => estimate(it, pricing));
   const knownTotal = round2(estimates.reduce((sum, e) => sum + (e.price || 0), 0));
   const unknown = estimates.some((e) => e.price === null && !e.loading);
@@ -297,15 +376,22 @@ export default function UploadPage() {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (sendingRef.current) return;
     if (!items.length) return toast.error('Please Add At Least One File');
     if (form.customerPhone && !/^(\+?91)?[6-9]\d{9}$/.test(form.customerPhone.replace(/\s/g, ''))) return toast.error('Enter A Valid Mobile Number');
+    sendingRef.current = true;
+    if (!idemRef.current) idemRef.current = newIdempotencyKey();
     const fd = new FormData();
     items.forEach((it) => fd.append('files', it.file));
     fd.append('options', JSON.stringify(items.map((it) => it.options)));
     Object.entries(form).forEach(([k, v]) => fd.append(k, String(v)));
     setProgress(0);
+    setPhase('Connecting…');
     try {
-      const d = await uploadWithProgress(`${API_BASE}/public/shops/${slug}/jobs`, fd, setProgress);
+      await wakeServer(() => setPhase('Server Is Starting, Please Wait… (Up To 1 Minute)'));
+      setPhase('');
+      const d = await uploadWithRetry(`${API_BASE}/public/shops/${slug}/jobs`, fd, idemRef.current, (p) => { setProgress(p); setPhase(p >= 100 ? 'Saving Your Order…' : ''); }, (n) => setPhase(`Connection Problem. Retrying (${n})…`));
+      idemRef.current = null;
       setOrder(d);
       sessionStorage.setItem(`dp_order_${slug}`, JSON.stringify(d));
       setItems([]);
@@ -313,7 +399,9 @@ export default function UploadPage() {
     } catch (err) {
       toast.error(err.message);
     } finally {
+      sendingRef.current = false;
       setProgress(null);
+      setPhase('');
     }
   };
 
@@ -424,8 +512,9 @@ export default function UploadPage() {
                 {progress !== null && (
                   <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-brand-100"><div className="h-full bg-brand-600 transition-all" style={{ width: `${progress}%` }} /></div>
                 )}
-                <button className="btn-primary btn-lg w-full" disabled={progress !== null || !items.length}>
-                  {progress !== null ? `Uploading ${progress}%…` : `Send ${items.length || ''} File${items.length === 1 ? '' : 's'} To Shop${pricing?.showPrice && items.length && !counting && knownTotal > 0 ? ` · ${inr(knownTotal)}${unknown ? '+' : ''}` : ''}`}
+                {phase && <p className="mb-2 text-center text-xs font-semibold text-brand-700" aria-live="polite">{phase}</p>}
+                <button className="btn-primary btn-lg w-full" disabled={progress !== null || !items.length} aria-busy={progress !== null}>
+                  {progress !== null ? (progress >= 100 ? 'Saving…' : `Uploading ${progress}%…`) : `Send ${items.length || ''} File${items.length === 1 ? '' : 's'} To Shop${pricing?.showPrice && items.length && !counting && knownTotal > 0 ? ` · ${inr(knownTotal)}${unknown ? '+' : ''}` : ''}`}
                 </button>
               </div>
             </div>

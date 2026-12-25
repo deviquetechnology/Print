@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, MonitorCheck, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X } from 'lucide-react';
 import { api, downloadBlob } from '../../lib/api';
+import { connectSocket, askNotifyPermission } from '../../lib/socket';
 import { bytes, fileKind, inr, timeAgo } from '../../lib/format';
 import { buildPrintable, desktop, endPrintSession, fetchJobFile, printJobFile, waitForPrintEnd } from '../../lib/print';
 import { PRINT_DEFAULTS, printSummary } from '../../lib/printFormat';
@@ -16,7 +17,8 @@ import Modal from '../../components/Modal';
 import Spinner from '../../components/Spinner';
 
 const TABS = [['active', 'Active'], ['done', 'Done'], ['expired', 'Expired'], ['all', 'All']];
-const POLL_MS = 5000;
+const POLL_MS = 5000; // fallback when the live connection is down
+const POLL_LIVE_MS = 30000; // safety refresh while live (Socket.IO) works
 
 function beep() {
   try {
@@ -286,6 +288,15 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
     if (status === 'verified') toast.success(`Payment ${inr(job.amount)} Verified`);
     onChanged();
   });
+  const [amtEdit, setAmtEdit] = useState(null); // null = closed, string = typing
+  const saveAmount = (value) => act('amount', async () => {
+    const amount = value === null ? null : Number(value);
+    if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('Enter A Valid Amount');
+    const r = await api(`/shop/jobs/${job._id}/amount`, { method: 'PATCH', auth: 'shop', body: { amount } });
+    setAmtEdit(null);
+    toast.success(amount === null ? 'Back To Rate Card Price' : `Amount Set To ${inr(r.job.amount)} · Customer Sees It Live`);
+    onChanged();
+  });
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
@@ -306,9 +317,23 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
             {job.customerPhone && <a href={`tel:${job.customerPhone}`} className="flex items-center gap-1 hover:text-brand-700"><Phone size={12} /> {job.customerPhone}</a>}
             <span>{job.files.length} File{job.files.length > 1 ? 's' : ''} · Keep {job.retentionHours === 24 ? '1 Day' : `${job.retentionHours} Hr`}</span>
           </div>
-          {(job.amount !== null && job.amount !== undefined) && (
+          {amtEdit !== null ? (
+            <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); saveAmount(amtEdit); }}>
+              <div className="relative w-32">
+                <span className="pointer-events-none absolute left-2.5 top-2 text-sm text-ink-mute">₹</span>
+                <input autoFocus type="number" min={0} max={100000} step="0.5" inputMode="decimal" className="input py-1.5 pl-6 pr-2" value={amtEdit} onChange={(e) => setAmtEdit(e.target.value)} placeholder="0" />
+              </div>
+              <button className="btn-sm btn-primary" disabled={!!busy || amtEdit === ''}>Apply</button>
+              {job.amountManual && <button type="button" className="btn-sm btn-outline" onClick={() => saveAmount(null)} disabled={!!busy}>Use Rate Card</button>}
+              <button type="button" className="btn-sm btn-outline" onClick={() => setAmtEdit(null)}>Cancel</button>
+            </form>
+          ) : (job.amount === null || job.amount === undefined) && pay.status !== 'verified' && (
+            <button type="button" className="btn-sm btn-soft mt-2" onClick={() => setAmtEdit('')}><IndianRupee size={13} /> Set Amount</button>
+          )}
+          {amtEdit === null && (job.amount !== null && job.amount !== undefined) && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="chip bg-slate-900 text-white"><IndianRupee size={12} />{inr(job.amount).replace('₹', '')}{job.pricePartial ? ' + Word At Shop' : ''}</span>
+              <span className="chip bg-slate-900 text-white"><IndianRupee size={12} />{inr(job.amount).replace('₹', '')}{job.pricePartial ? ' + Word At Shop' : ''}{job.amountManual ? ' · Manual' : ''}</span>
+              {pay.status !== 'verified' && <button type="button" className="chip bg-white text-ink-soft ring-1 ring-slate-200 hover:bg-slate-50" onClick={() => setAmtEdit(String(job.amount ?? ''))}><Pencil size={11} /> Change Amount</button>}
               <StatusBadge status={pay.status} label={PAYMENT_LABELS[pay.status]} />
               {pay.utr && <span className="chip bg-white font-mono text-ink-soft ring-1 ring-slate-200">UTR {pay.utr}</span>}
               {pay.hasScreenshot && <button type="button" className="chip bg-white text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50" onClick={() => onShot(job)}><Receipt size={12} /> Screenshot</button>}
@@ -396,12 +421,36 @@ export default function Dashboard() {
     }
   }, [tab, refresh]);
 
+  const liveRef = useRef(false);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const [live, setLive] = useState(false);
+
   useEffect(() => {
     setJobs(null);
     load();
-    const t = setInterval(() => { if (!document.hidden || desktop) load(); }, POLL_MS);
+    let last = Date.now();
+    const t = setInterval(() => {
+      const every = liveRef.current ? POLL_LIVE_MS : POLL_MS;
+      if (Date.now() - last >= every && (!document.hidden || desktop)) { last = Date.now(); load(); }
+    }, 1000);
     return () => clearInterval(t);
   }, [load]);
+
+  // Real-time: new upload rings at once, customer payment shows at once
+  useEffect(() => {
+    askNotifyPermission();
+    const sock = connectSocket({ who: 'shop' });
+    sock.on('connect', () => { liveRef.current = true; setLive(true); });
+    sock.on('disconnect', () => { liveRef.current = false; setLive(false); });
+    sock.on('job:new', () => loadRef.current()); // load() beeps + notifies for every new token
+    sock.on('job:updated', (e) => {
+      if (e.what === 'payment' && e.payment === 'claimed') toast.success(`Token #${e.token}: Customer Says Paid${e.amount ? ` ${inr(e.amount)}` : ''}. Please Verify.`, { icon: '💸', duration: 6000 });
+      if (e.what === 'payment' && e.payment === 'at_shop') toast(`Token #${e.token}: Will Pay At Counter`, { icon: '🧾' });
+      loadRef.current();
+    });
+    return () => sock.disconnect();
+  }, []);
 
   useEffect(() => {
     api('/shop/qr', { auth: 'shop' }).then(setQr).catch(() => {});
@@ -437,8 +486,13 @@ export default function Dashboard() {
     <div className="mx-auto max-w-5xl">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-extrabold">Print Jobs</h1>
-          <p className="text-sm text-ink-soft">Auto Refresh Every 5 Seconds · {shop?.name}</p>
+          <h1 className="flex items-center gap-2 text-2xl font-extrabold">
+            Print Jobs
+            <span className={`chip text-[11px] ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}>
+              <span className={`h-2 w-2 rounded-full ${live ? 'animate-pulse bg-emerald-500' : 'bg-slate-400'}`} /> {live ? 'Live' : 'Connecting…'}
+            </span>
+          </h1>
+          <p className="text-sm text-ink-soft">{live ? 'New Jobs Appear Instantly' : 'Auto Refresh Every 5 Seconds'} · {shop?.name}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {canNotify && <button type="button" className="btn-outline" onClick={() => Notification.requestPermission()}><BellRing size={16} /> Enable Alerts</button>}

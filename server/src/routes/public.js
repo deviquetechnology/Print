@@ -1,16 +1,18 @@
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
 const S = require('./schemas');
 const { validate } = require('../utils/validate');
 const { asyncHandler, HttpError } = require('../utils/http');
 const { istDateString, addHours, addDays } = require('../utils/time');
 const { uploadLimiter } = require('../middleware/rateLimit');
 const QRCode = require('qrcode');
-const { jobUpload, imageUpload, verifyMagic } = require('../middleware/upload');
+const { jobUpload, imageUpload, verifyMagic, cleanupTemp } = require('../middleware/upload');
 const P = require('../services/jobPricing');
-const { Shop, Plan, Job, Counter, Setting } = require('../models');
+const { Shop, Plan, Job, Counter, Setting, UploadLock } = require('../models');
 const storage = require('../services/storage');
 const { env } = require('../config/env');
+const { emitToShop } = require('../services/realtime');
 
 const router = express.Router();
 
@@ -48,10 +50,90 @@ const shopMustBeActive = asyncHandler(async (req, _res, next) => {
   next();
 });
 
+// PDF page counting loads the file in RAM: at most 2 at a time on a small instance
+let countActive = 0;
+const countQueue = [];
+async function countPagesLimited(f) {
+  if (countActive >= 2) await new Promise((r) => countQueue.push(r));
+  countActive += 1;
+  try {
+    const buf = f.buffer || (await fs.promises.readFile(f.path));
+    return await P.countPages(buf, f.mimetype, f.originalname);
+  } finally {
+    countActive -= 1;
+    const nxt = countQueue.shift();
+    if (nxt) nxt();
+  }
+}
+
+async function jobCreatedView(shop, job, accessKey) {
+  return {
+    jobId: job._id,
+    token: job.token,
+    accessKey,
+    expiresAt: job.expiresAt,
+    shopName: shop.name,
+    files: job.files.length,
+    ...(await customerPriceView(shop, job)),
+  };
+}
+
+const IDEM_RX = /^[A-Za-z0-9_-]{16,80}$/;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Idempotency-Key header: the same key (double click, retry after timeout) returns the SAME job.
+ * Runs BEFORE multer, so a duplicate never uploads files to Cloudinary a second time.
+ */
+const idempotency = asyncHandler(async (req, res, next) => {
+  const key = req.get('Idempotency-Key');
+  if (!key) return next(); // old clients still work
+  if (!IDEM_RX.test(key)) throw new HttpError(400, 'Invalid Idempotency-Key', 'BAD_IDEMPOTENCY_KEY');
+  const lockId = `${req.shop._id}:${key}`;
+  try {
+    await UploadLock.create({ _id: lockId, expireAt: addDays(new Date(), 2) });
+    req.uploadLockId = lockId;
+    // first request failed -> release the key so a retry can run again
+    const release = () => UploadLock.deleteOne({ _id: lockId, job: null }).catch(() => {});
+    res.on('finish', () => { if (res.statusCode >= 400) release(); });
+    // phone lost network before the files were fully received -> nothing was created
+    res.on('close', () => { if (!req.complete) release(); });
+    return next();
+  } catch (e) {
+    if (e.code !== 11000) throw e;
+  }
+  // Duplicate: do not read the files, wait for the first request to finish
+  req.resume();
+  for (let i = 0; i < 120; i += 1) { // up to ~60s
+    // eslint-disable-next-line no-await-in-loop
+    const lock = await UploadLock.findById(lockId).lean();
+    if (!lock) throw new HttpError(409, 'Previous Attempt Failed. Retrying…', 'IDEMPOTENCY_RETRY');
+    if (!lock.job && Date.now() - new Date(lock.createdAt).getTime() > 10 * 60 * 1000) {
+      // stuck claim (server restarted mid upload) -> free it
+      // eslint-disable-next-line no-await-in-loop
+      await UploadLock.deleteOne({ _id: lockId, job: null });
+      throw new HttpError(409, 'Previous Attempt Failed. Retrying…', 'IDEMPOTENCY_RETRY');
+    }
+    if (lock.job) {
+      // eslint-disable-next-line no-await-in-loop
+      const job = await Job.findOne({ _id: lock.job, shop: req.shop._id }).select('+accessKey');
+      if (!job) throw new HttpError(409, 'Previous Attempt Failed. Retrying…', 'IDEMPOTENCY_RETRY');
+      res.set('Idempotent-Replay', 'true');
+      // eslint-disable-next-line no-await-in-loop
+      return res.status(200).json(await jobCreatedView(req.shop, job, job.accessKey));
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(500);
+  }
+  throw new HttpError(409, 'Upload Still In Progress. Please Wait…', 'IDEMPOTENCY_IN_PROGRESS');
+});
+
 router.post(
   '/shops/:slug/jobs',
   uploadLimiter,
   shopMustBeActive,
+  idempotency,
+  cleanupTemp,
   jobUpload.array('files', env.maxFilesPerJob),
   verifyMagic,
   validate(S.jobCreate),
@@ -76,7 +158,7 @@ router.post(
     const counts = [];
     for (const [i, f] of files.entries()) {
       // eslint-disable-next-line no-await-in-loop
-      const c = await P.countPages(f.buffer, f.mimetype, f.originalname);
+      const c = await countPagesLimited(f);
       if (c.totalPages && !c.estimated && options[i].pageRange && P.pagesInRange(c.totalPages, options[i].pageRange) === 0) {
         throw new HttpError(400, `File ${i + 1}: Page Range Is Outside The Document (${c.totalPages} Pages)`, 'BAD_OPTIONS');
       }
@@ -88,7 +170,7 @@ router.post(
       for (const [i, f] of files.entries()) {
         // eslint-disable-next-line no-await-in-loop
         const meta = await storage.upload({
-          buffer: f.buffer, originalName: f.originalname, mimeType: f.mimetype, folder: `jobs/${req.shop._id}`, isPrivate: true,
+          filePath: f.path, buffer: f.buffer, originalName: f.originalname, mimeType: f.mimetype, folder: `jobs/${req.shop._id}`, isPrivate: true,
         });
         uploaded.push({
           ...meta, originalName: f.originalname.slice(0, 200), mimeType: f.mimetype, size: f.size, options: options[i],
@@ -96,6 +178,7 @@ router.post(
         });
       }
     } catch (e) {
+      console.error('[upload] storage failed', e.message);
       await Promise.allSettled(uploaded.map((u) => storage.destroy(u)));
       throw new HttpError(502, 'Upload Failed. Please Try Again.', 'STORAGE_ERROR');
     }
@@ -104,17 +187,19 @@ router.post(
     const retention = Math.min(24, req.body.retentionHours || 24);
     const expiresAt = addHours(now, retention);
     const tokenDate = istDateString(now);
-    const token = await Counter.next(`token:${req.shop._id}:${tokenDate}`, addDays(now, 3));
     const accessKey = crypto.randomBytes(16).toString('hex');
     const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing);
+    const idemKey = req.uploadLockId ? req.get('Idempotency-Key') : undefined;
 
     let job;
     try {
+      const token = await Counter.next(`token:${req.shop._id}:${tokenDate}`, addDays(now, 3));
       job = await Job.create({
         shop: req.shop._id,
         token,
         tokenDate,
         accessKey,
+        idempotencyKey: idemKey,
         customerName: req.body.customerName,
         customerPhone: req.body.customerPhone,
         note: req.body.note,
@@ -130,27 +215,32 @@ router.post(
       await Promise.allSettled(uploaded.map((u) => storage.destroy(u)));
       throw e;
     }
-
-    res.status(201).json({
-      jobId: job._id,
-      token: job.token,
-      accessKey,
-      expiresAt: job.expiresAt,
-      shopName: req.shop.name,
-      files: job.files.length,
-      ...(await customerPriceView(req.shop, job)),
+    if (req.uploadLockId) await UploadLock.updateOne({ _id: req.uploadLockId }, { $set: { job: job._id } });
+    // live: ring the shop dashboard at once (polling stays as a fallback)
+    emitToShop(req.shop._id, 'job:new', {
+      jobId: String(job._id), token: job.token, files: job.files.length, customerName: job.customerName || '', amount: job.amount ?? null, createdAt: job.createdAt,
     });
+
+    res.status(201).json(await jobCreatedView(req.shop, job, accessKey));
   })
 );
 
 /** What the customer may see about price + payment for a job */
 async function customerPriceView(shop, job, { withQr = false } = {}) {
   const pub = P.publicPricing(shop);
+  const pay = job.payment?.status || 'none';
+  // Shop chose "Show Payment After Print": hide price + Pay until the job is printed / done
+  const waitForPrint = pub.paymentWhen === 'after_print' && !['printed', 'done'].includes(job.status) && !['claimed', 'verified'].includes(pay);
+  if (waitForPrint) {
+    return { showPrice: false, amount: null, pricePartial: false, breakdown: [], paymentWhen: pub.paymentWhen, payment: { status: pay, utr: null, online: false, afterPrint: true } };
+  }
+  const manual = !!job.amountManual;
   const out = {
-    showPrice: pub.showPrice,
-    amount: pub.showPrice || pub.acceptUpi ? job.amount : null,
-    pricePartial: pub.showPrice ? job.pricePartial : false,
-    breakdown: pub.showPrice ? job.files.map((f) => ({ name: f.originalName, pages: f.pages, pagesEstimated: f.pagesEstimated, copies: f.options.copies, price: f.price })) : [],
+    showPrice: pub.showPrice || (manual && job.amount > 0),
+    paymentWhen: pub.paymentWhen,
+    amount: pub.showPrice || pub.acceptUpi || manual ? job.amount : null,
+    pricePartial: pub.showPrice && !manual ? job.pricePartial : false,
+    breakdown: pub.showPrice && !manual ? job.files.map((f) => ({ name: f.originalName, pages: f.pages, pagesEstimated: f.pagesEstimated, copies: f.options.copies, price: f.price })) : [],
     payment: { status: job.payment?.status || 'none', utr: job.payment?.utr || null, online: false },
   };
   // Online UPI only when the shop turned it on and the full amount is known
@@ -192,6 +282,7 @@ router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot')
     job.payment.status = 'at_shop';
   } else {
     const view = await customerPriceView(job.shop, job);
+    if (view.payment.afterPrint) throw new HttpError(400, 'Payment Opens After Your Files Are Printed', 'PAY_AFTER_PRINT');
     if (!view.payment.online) throw new HttpError(400, 'Online Payment Is Not Available. Please Pay At Shop.', 'UPI_OFF');
     if (!req.body.utr) throw new HttpError(400, 'Please Enter The UTR / Transaction Id', 'NO_UTR');
     const utr = req.body.utr.toUpperCase();
@@ -200,19 +291,23 @@ router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot')
     if (req.file) {
       const meta = await storage.upload({ buffer: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: `job-payments/${job.shop._id}`, isPrivate: true });
       if (job.payment.screenshot?.publicId) storage.destroy(job.payment.screenshot).catch(() => {});
-      job.payment.screenshot = { publicId: meta.publicId, resourceType: meta.resourceType, deliveryType: meta.deliveryType, format: meta.format, mimeType: req.file.mimetype };
+      job.payment.screenshot = {
+        publicId: meta.publicId, storageProvider: meta.storageProvider, filePath: meta.filePath,
+        resourceType: meta.resourceType, deliveryType: meta.deliveryType, format: meta.format, mimeType: req.file.mimetype,
+      };
     }
     job.payment.status = 'claimed';
     job.payment.utr = utr;
     job.payment.claimedAt = new Date();
   }
   await job.save();
+  emitToShop(job.shop._id, 'job:updated', { jobId: String(job._id), token: job.token, what: 'payment', payment: job.payment.status, amount: job.amount, utr: job.payment.utr || null });
   res.json({ ok: true, payment: { status: job.payment.status, utr: job.payment.utr || null } });
 }));
 
 // Dev only: serves public files (UPI QR) when STORAGE_DRIVER=local
 router.get('/media/:id', asyncHandler(async (req, res) => {
-  if (storage.driverName() === 'cloudinary') throw new HttpError(404, 'Not Found');
+  if (storage.driverName() !== 'local') throw new HttpError(404, 'Not Found');
   const id = req.params.id;
   const s = await Setting.getPayment();
   if (s.upiQr?.publicId !== id && !(await Shop.exists({ 'pricing.upiQr.publicId': id }))) throw new HttpError(404, 'Not Found');

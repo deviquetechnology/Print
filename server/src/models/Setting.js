@@ -12,6 +12,10 @@ const settingSchema = new mongoose.Schema(
     upiQr: {
       url: String,
       publicId: String,
+      storageProvider: String,
+      filePath: String,
+      resourceType: String,
+      deliveryType: String,
     },
     supportPhone: { type: String, default: '' },
     supportEmail: { type: String, default: 'info@deviquetechnology.in' },

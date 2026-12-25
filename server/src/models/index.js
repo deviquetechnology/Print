@@ -9,4 +9,5 @@ module.exports = {
   Job: require('./Job'),
   Counter: require('./Counter'),
   Setting: require('./Setting'),
+  UploadLock: require('./UploadLock'),
 };

@@ -4,7 +4,7 @@ const { HttpError, asyncHandler } = require('../utils/http');
 const { User, Shop } = require('../models');
 
 function signToken(user) {
-  return jwt.sign({ sub: String(user._id), role: user.role }, env.jwtSecret, { expiresIn: env.jwtExpiresIn });
+  return jwt.sign({ sub: String(user._id), role: user.role }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
 }
 
 const requireAuth = asyncHandler(async (req, _res, next) => {
@@ -13,7 +13,7 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   if (!token) throw new HttpError(401, 'Please Login', 'UNAUTHENTICATED');
   let payload;
   try {
-    payload = jwt.verify(token, env.jwtSecret);
+    payload = jwt.verify(token, env.jwtSecret, { algorithms: ['HS256'] });
   } catch {
     throw new HttpError(401, 'Session Expired, Please Login Again', 'UNAUTHENTICATED');
   }

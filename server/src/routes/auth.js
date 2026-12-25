@@ -7,6 +7,8 @@ const { authLimiter } = require('../middleware/rateLimit');
 const { signToken, requireAuth } = require('../middleware/auth');
 const { User, Shop } = require('../models');
 const { subscriptionStatus } = require('../services/subscription');
+const { createCaptcha, verifyCaptcha } = require('../services/captcha');
+const { env } = require('../config/env');
 
 const router = express.Router();
 
@@ -20,12 +22,25 @@ async function uniqueSlug(name) {
   return `${base}-${Date.now().toString(36)}`;
 }
 
+// New captcha image for the login / register form (never cached)
+router.get('/captcha', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ enabled: env.captcha, ...(env.captcha ? createCaptcha() : {}) });
+});
+
+function checkCaptcha(body) {
+  if (!env.captcha) return;
+  if (!body.captchaId || !body.captchaText) throw new HttpError(400, 'Please Enter The Captcha', 'CAPTCHA_REQUIRED');
+  if (!verifyCaptcha(body.captchaId, body.captchaText)) throw new HttpError(400, 'Wrong Captcha. Please Try The New One.', 'CAPTCHA_WRONG');
+}
+
 const publicShop = (shop) => shop && {
   id: shop._id, name: shop.name, slug: shop.slug, phone: shop.phone, address: shop.address, city: shop.city,
   status: shop.status, subscription: subscriptionStatus(shop), currentPlan: shop.currentPlan, trialUsed: shop.trialUsed,
 };
 
 router.post('/register', authLimiter, validate(S.register), asyncHandler(async (req, res) => {
+  checkCaptcha(req.body);
   const { shopName, name, email, phone, password, city, address } = req.body;
   if (await User.exists({ email })) throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
   const user = new User({ name, email, phone, role: 'shopkeeper' });
@@ -43,6 +58,7 @@ router.post('/register', authLimiter, validate(S.register), asyncHandler(async (
 }));
 
 router.post('/login', authLimiter, validate(S.login), asyncHandler(async (req, res) => {
+  checkCaptcha(req.body);
   const { email, password, role } = req.body;
   const user = await User.findOne({ email }).select('+passwordHash');
   if (!user || !(await user.checkPassword(password))) throw new HttpError(401, 'Wrong Email Or Password', 'BAD_LOGIN');
@@ -51,7 +67,9 @@ router.post('/login', authLimiter, validate(S.login), asyncHandler(async (req, r
   user.lastLoginAt = new Date();
   await user.save();
   const shop = user.shop ? await Shop.findById(user.shop) : null;
-  res.json({ token: signToken(user), user, shop: publicShop(shop) });
+  // one login form for everyone: the client opens the right dashboard from "role"
+  const redirect = user.role === 'superadmin' ? '/admin' : '/dashboard';
+  res.json({ token: signToken(user), user, role: user.role, redirect, shop: publicShop(shop) });
 }));
 
 router.get('/me', requireAuth, asyncHandler(async (req, res) => {

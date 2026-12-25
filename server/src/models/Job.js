@@ -3,6 +3,8 @@ const mongoose = require('mongoose');
 const fileSchema = new mongoose.Schema(
   {
     publicId: { type: String, required: true },
+    storageProvider: String,
+    filePath: String,
     resourceType: { type: String, default: 'raw' }, // image | raw
     deliveryType: { type: String, default: 'private' },
     format: String,
@@ -39,6 +41,7 @@ const jobSchema = new mongoose.Schema(
     token: { type: Number, required: true }, // daily token per shop, e.g. 7
     tokenDate: { type: String, required: true }, // YYYY-MM-DD (IST)
     accessKey: { type: String, required: true, select: false }, // lets customer check status
+    idempotencyKey: { type: String, select: false }, // client key: retries / double clicks create only 1 job
     customerName: { type: String, trim: true, maxlength: 60, default: '' },
     customerPhone: { type: String, trim: true, maxlength: 15, default: '' },
     note: { type: String, trim: true, maxlength: 500, default: '' },
@@ -55,11 +58,12 @@ const jobSchema = new mongoose.Schema(
     // Price is always computed on the server from the shop's rate card
     amount: { type: Number, default: null }, // INR total of priced files (null = pricing off)
     pricePartial: { type: Boolean, default: false }, // some file (e.g. .doc) priced at shop
+    amountManual: { type: Boolean, default: false }, // true = shopkeeper typed the final amount by hand
     payment: {
       // none = nothing to pay / pricing off, unpaid, claimed = customer says paid (UTR), verified = shop checked, at_shop = will pay at counter
       status: { type: String, enum: ['none', 'unpaid', 'claimed', 'verified', 'at_shop'], default: 'none', index: true },
       utr: { type: String, trim: true, default: null },
-      screenshot: { publicId: String, resourceType: String, deliveryType: String, format: String, mimeType: String },
+      screenshot: { publicId: String, storageProvider: String, filePath: String, resourceType: String, deliveryType: String, format: String, mimeType: String },
       claimedAt: Date,
       verifiedAt: Date,
     },
@@ -74,6 +78,9 @@ const jobSchema = new mongoose.Schema(
 jobSchema.index({ purgeAt: 1 }, { expireAfterSeconds: 0 });
 jobSchema.index({ shop: 1, createdAt: -1 });
 jobSchema.index({ shop: 1, tokenDate: 1, token: 1 }, { unique: true });
+jobSchema.index({ shop: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
+jobSchema.index({ shop: 1, status: 1, expiresAt: 1 }); // dashboard lists
+jobSchema.index({ expiresAt: 1, filesDeleted: 1 }); // cleanup cron
 
 jobSchema.methods.isDownloadable = function isDownloadable(now = new Date()) {
   return !this.filesDeleted && this.expiresAt > now && !['expired', 'deleted'].includes(this.status);

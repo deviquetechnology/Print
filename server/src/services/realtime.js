@@ -1,0 +1,83 @@
+/**
+ * Real-time notifications (Socket.IO).
+ * Rooms:
+ *   shop:<shopId>  shopkeeper dashboard (login token)       -> job:new, job:updated
+ *   job:<jobId>    customer status page (jobId + accessKey) -> job:status, job:updated
+ *   admin          superadmin panel                          -> payment:new
+ * If Socket.IO is not started (tests) every emit is a no-op, and the pages keep polling as a fallback.
+ */
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const { Server } = require('socket.io');
+const { env } = require('../config/env');
+
+let io = null;
+
+function initRealtime(server) {
+  // required lazily so the models load after mongoose is connected
+  const { User, Job } = require('../models');
+  io = new Server(server, {
+    path: '/socket.io',
+    cors: { origin: env.corsOrigins, methods: ['GET', 'POST'] },
+    pingInterval: 25000,
+    pingTimeout: 20000,
+    maxHttpBufferSize: 1e5, // clients only send tiny auth payloads
+  });
+
+  io.use(async (socket, next) => {
+    try {
+      const a = socket.handshake.auth || {};
+      if (a.token) {
+        const p = jwt.verify(String(a.token), env.jwtSecret, { algorithms: ['HS256'] });
+        const user = await User.findById(p.sub).lean();
+        if (!user || !user.active) return next(new Error('UNAUTHENTICATED'));
+        socket.data.user = { id: String(user._id), role: user.role, shop: user.shop ? String(user.shop) : null };
+        return next();
+      }
+      if (a.jobId && a.key && /^[a-f0-9]{24}$/i.test(String(a.jobId)) && /^[a-f0-9]{32}$/.test(String(a.key))) {
+        const job = await Job.findById(String(a.jobId)).select('+accessKey').lean();
+        const ok = job && crypto.timingSafeEqual(Buffer.from(job.accessKey), Buffer.from(String(a.key)));
+        if (!ok) return next(new Error('NOT_FOUND'));
+        socket.data.jobId = String(job._id);
+        return next();
+      }
+      return next(new Error('UNAUTHENTICATED'));
+    } catch {
+      return next(new Error('UNAUTHENTICATED'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const u = socket.data.user;
+    if (u?.role === 'shopkeeper' && u.shop) socket.join(`shop:${u.shop}`);
+    if (u?.role === 'superadmin') socket.join('admin');
+    if (socket.data.jobId) socket.join(`job:${socket.data.jobId}`);
+  });
+
+  console.log('[realtime] socket.io ready');
+  return io;
+}
+
+const safe = (fn) => { try { fn(); } catch (e) { console.error('[realtime]', e.message); } };
+const emitToShop = (shopId, event, data) => io && safe(() => io.to(`shop:${shopId}`).emit(event, data));
+const emitToJob = (jobId, event, data) => io && safe(() => io.to(`job:${jobId}`).emit(event, data));
+const emitToAdmin = (event, data) => io && safe(() => io.to('admin').emit(event, data));
+
+const STATUS_TEXT = {
+  pending: 'Waiting For Print',
+  printed: 'Your Files Are Printed! Please Collect From The Counter.',
+  done: 'Order Completed. Thank You!',
+  deleted: 'Order Removed By Shop',
+};
+
+/** Tell the customer + the shop's other screens that a job changed */
+function jobChanged(job, what = 'updated') {
+  const jobId = String(job._id);
+  const shopId = String(job.shop?._id || job.shop);
+  const payload = { jobId, token: job.token, status: job.status, what, payment: job.payment?.status || 'none', amount: job.amount ?? null };
+  if (what === 'status') emitToJob(jobId, 'job:status', { ...payload, message: STATUS_TEXT[job.status] || job.status });
+  else emitToJob(jobId, 'job:updated', payload);
+  emitToShop(shopId, 'job:updated', payload);
+}
+
+module.exports = { initRealtime, emitToShop, emitToJob, emitToAdmin, jobChanged };

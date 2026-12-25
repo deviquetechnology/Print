@@ -12,6 +12,7 @@ const { publicShop } = require('./auth');
 const { env } = require('../config/env');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
 const P = require('../services/jobPricing');
+const { jobChanged } = require('../services/realtime');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('shopkeeper'), loadShop);
@@ -62,7 +63,10 @@ router.post('/pricing/upi-qr', requireNotSuspended, imageUpload.single('qr'), ve
   if (!req.file) throw new HttpError(400, 'Please Choose A QR Image');
   const meta = await storage.upload({ buffer: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: `shop-qr/${req.shop._id}`, isPrivate: false });
   const old = req.shop.pricing?.upiQr?.publicId ? { ...req.shop.pricing.upiQr.toObject() } : null;
-  req.shop.set('pricing.upiQr', { url: meta.url, publicId: meta.publicId, resourceType: meta.resourceType, deliveryType: meta.deliveryType });
+  req.shop.set('pricing.upiQr', {
+    url: meta.url, publicId: meta.publicId, storageProvider: meta.storageProvider, filePath: meta.filePath,
+    resourceType: meta.resourceType, deliveryType: meta.deliveryType,
+  });
   await req.shop.save();
   if (old) storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...old }).catch(() => {});
   res.json(settingsView(req.shop));
@@ -156,6 +160,7 @@ router.patch('/jobs/:id/status', validate(S.z.object({ status: S.z.enum(['pendin
   if (job.status === 'printed') job.printedAt = new Date();
   if (job.status === 'done') job.doneAt = new Date();
   await job.save();
+  jobChanged(job, 'status'); // customer sees "Printed, collect now" instantly
   res.json({ job: jobView(job, req.shop) });
 }));
 
@@ -173,13 +178,16 @@ router.patch('/jobs/:id/files/:fileId', validate(S.jobFileEdit), asyncHandler(as
   if (printSettings) Object.entries(printSettings).forEach(([k, v]) => { file.printSettings[k] = v === undefined ? null : v; });
   const before = job.amount;
   const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
-  job.amount = amount;
-  job.pricePartial = partial;
-  if (amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
-  if (!(amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
+  if (!job.amountManual) { // a hand-typed final amount is kept
+    job.amount = amount;
+    job.pricePartial = partial;
+  }
+  if (job.amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
+  if (!(job.amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
   job.markModified('files');
   await job.save();
-  res.json({ job: jobView(job, req.shop), priceChanged: before !== amount });
+  if (before !== job.amount) jobChanged(job, 'price');
+  res.json({ job: jobView(job, req.shop), priceChanged: before !== job.amount });
 }));
 
 // Shopkeeper verifies a customer payment (or marks unpaid / pay at shop)
@@ -189,6 +197,28 @@ router.patch('/jobs/:id/payment', validate(S.jobPaymentStatus), asyncHandler(asy
   job.payment.status = req.body.status;
   job.payment.verifiedAt = req.body.status === 'verified' ? new Date() : undefined;
   await job.save();
+  jobChanged(job, 'payment');
+  res.json({ job: jobView(job, req.shop) });
+}));
+
+// Shopkeeper sets the final amount by hand (e.g. Word file, binding, discount). null = back to rate card.
+router.patch('/jobs/:id/amount', validate(S.jobAmount), asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (job.payment.status === 'verified') throw new HttpError(409, 'Payment Already Verified. Undo It First.', 'ALREADY_VERIFIED');
+  if (req.body.amount === null) {
+    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+    job.amount = amount;
+    job.pricePartial = partial;
+    job.amountManual = false;
+  } else {
+    job.amount = Math.round(req.body.amount * 100) / 100;
+    job.pricePartial = false;
+    job.amountManual = true;
+  }
+  if (job.amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
+  if (!(job.amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
+  await job.save();
+  jobChanged(job, 'price');
   res.json({ job: jobView(job, req.shop) });
 }));
 
@@ -211,6 +241,7 @@ router.delete('/jobs/:id', asyncHandler(async (req, res) => {
   }
   job.status = 'deleted';
   await job.save();
+  jobChanged(job, 'status');
   res.json({ ok: true });
 }));
 

@@ -19,7 +19,17 @@ services:
       - key: PUBLIC_WEB_URL
         sync: false
       - key: STORAGE_DRIVER
-        value: cloudinary
+        value: imagekit
+      - key: TRUST_PROXY
+        value: "3"
+      - key: MAX_FILE_MB
+        value: "10"
+      - key: IMAGEKIT_PRIVATE_KEY
+        sync: false
+      - key: IMAGEKIT_URL_ENDPOINT
+        sync: false
+      - key: IMAGEKIT_FOLDER
+        value: devique-print
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

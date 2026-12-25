@@ -58,7 +58,11 @@ module.exports = {
     otherSizeExtra: money.optional(),
     upiId: upiId.optional(),
     upiPayeeName: z.string().trim().max(60).optional(),
+    // upload = customer sees price + Pay right after upload, after_print = only after the shop prints
+    paymentWhen: z.enum(['upload', 'after_print']).optional(),
   }),
+  // shopkeeper types the final amount by hand (null = go back to the rate card price)
+  jobAmount: z.object({ amount: z.union([z.null(), z.coerce.number().min(0).max(100000)]) }),
   jobFileEdit: z.object({
     options: z.object({
       copies: z.coerce.number().int().min(1).max(500),
@@ -102,11 +106,15 @@ module.exports = {
     password,
     city: z.string().trim().max(60).optional().default(''),
     address: z.string().trim().max(250).optional().default(''),
+    captchaId: z.string().max(200).optional(),
+    captchaText: z.string().trim().max(10).optional(),
   }),
   login: z.object({
     email: z.string().trim().toLowerCase().email(),
     password: z.string().min(1).max(100),
     role: z.enum(['superadmin', 'shopkeeper']).optional(),
+    captchaId: z.string().max(200).optional(),
+    captchaText: z.string().trim().max(10).optional(),
   }),
   changePassword: z.object({ currentPassword: z.string().min(1).max(100), newPassword: password }),
   jobCreate: z.object({

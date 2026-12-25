@@ -18,6 +18,8 @@ const paymentSchema = new mongoose.Schema(
     utr: { type: String, trim: true },
     screenshot: {
       publicId: String,
+      storageProvider: String,
+      filePath: String,
       resourceType: String,
       deliveryType: String,
       format: String,

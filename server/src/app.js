@@ -3,12 +3,12 @@ const helmet = require('helmet');
 const cors = require('cors');
 const morgan = require('morgan');
 const { env } = require('./config/env');
-const { apiLimiter } = require('./middleware/rateLimit');
+const { apiLimiter, clientIp } = require('./middleware/rateLimit');
 const { errorHandler, notFound } = require('./middleware/error');
 
 function createApp() {
   const app = express();
-  app.set('trust proxy', 1); // Render / Railway sit behind a proxy
+  app.set('trust proxy', env.trustProxy); // Render: Cloudflare + Render LB in front (TRUST_PROXY, default 3)
   app.disable('x-powered-by');
 
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
@@ -20,18 +20,21 @@ function createApp() {
         return cb(null, false);
       },
       credentials: false,
-      exposedHeaders: ['Content-Disposition'],
+      exposedHeaders: ['Content-Disposition', 'Retry-After', 'RateLimit', 'RateLimit-Policy'],
+      maxAge: 600,
     })
   );
+  // never write the customer access key (?key=) into logs
+  morgan.token('url', (req) => String(req.originalUrl || req.url).replace(/([?&]key=)[^&]*/gi, '$1***'));
   if (!env.isTest) app.use(morgan(env.isProd ? 'combined' : 'dev'));
 
   // Webhook needs the RAW body for signature check -> mount before express.json
   app.use('/api/webhooks', require('./routes/webhook'));
 
   app.use(express.json({ limit: '100kb' }));
+  // health is mounted before the limiter so wake-up pings are never rate limited
+  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'devique-print', time: new Date().toISOString(), ip: clientIp(req) }));
   app.use('/api', apiLimiter);
-
-  app.get('/api/health', (_req, res) => res.json({ ok: true, service: 'devique-print', time: new Date().toISOString() }));
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/public', require('./routes/public'));
   app.use('/api/shop', require('./routes/shop'));

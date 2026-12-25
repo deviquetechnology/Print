@@ -1,5 +1,8 @@
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
 const { env } = require('../config/env');
 const { HttpError } = require('../utils/http');
 
@@ -37,9 +40,17 @@ function magicOk(ext, buf) {
   }
 }
 
-function makeUpload(allowed, { maxFiles = 1, maxMb = env.maxFileMb } = {}) {
+// Customer job files go to temp files on disk (never held whole in RAM on a 512 MB instance)
+const TMP_DIR = path.join(os.tmpdir(), 'devique-uploads');
+fs.mkdirSync(TMP_DIR, { recursive: true });
+const diskStorage = multer.diskStorage({
+  destination: TMP_DIR,
+  filename: (_req, _file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}`),
+});
+
+function makeUpload(allowed, { maxFiles = 1, maxMb = env.maxFileMb, disk = false } = {}) {
   return multer({
-    storage: multer.memoryStorage(),
+    storage: disk ? diskStorage : multer.memoryStorage(),
     limits: { fileSize: maxMb * 1024 * 1024, files: maxFiles, fields: 30, fieldSize: 64 * 1024 },
     fileFilter: (_req, file, cb) => {
       const ext = path.extname(file.originalname || '').toLowerCase();
@@ -52,19 +63,40 @@ function makeUpload(allowed, { maxFiles = 1, maxMb = env.maxFileMb } = {}) {
   });
 }
 
+const listFiles = (req) => (req.files ? (Array.isArray(req.files) ? req.files : Object.values(req.files).flat()) : req.file ? [req.file] : []);
+
+// Deletes temp files when the response is finished (success or error)
+function removeTempFiles(req) {
+  for (const f of listFiles(req)) if (f.path) fs.rm(f.path, { force: true }, () => {});
+}
+const cleanupTemp = (req, res, next) => {
+  res.on('close', () => removeTempFiles(req));
+  next();
+};
+
+function headBytes(f) {
+  if (f.buffer) return f.buffer.subarray(0, 8192);
+  const fd = fs.openSync(f.path, 'r');
+  try {
+    const b = Buffer.alloc(Math.min(8192, f.size || 8192));
+    const n = fs.readSync(fd, b, 0, b.length, 0);
+    return b.subarray(0, n);
+  } finally { fs.closeSync(fd); }
+}
+
 // Run after multer: verifies file signatures
 const verifyMagic = (req, _res, next) => {
-  const files = req.files ? (Array.isArray(req.files) ? req.files : Object.values(req.files).flat()) : req.file ? [req.file] : [];
+  const files = listFiles(req);
   for (const f of files) {
     const ext = path.extname(f.originalname).toLowerCase();
-    if (!magicOk(ext, f.buffer)) {
+    if (!magicOk(ext, headBytes(f))) {
       return next(new HttpError(400, `File Looks Damaged Or Fake: ${f.originalname}`, 'BAD_FILE_CONTENT'));
     }
   }
   return next();
 };
 
-const jobUpload = makeUpload(DOC_TYPES, { maxFiles: env.maxFilesPerJob });
+const jobUpload = makeUpload(DOC_TYPES, { maxFiles: env.maxFilesPerJob, disk: true });
 const imageUpload = makeUpload(IMAGE_TYPES, { maxFiles: 1, maxMb: 5 });
 
-module.exports = { jobUpload, imageUpload, verifyMagic, DOC_TYPES };
+module.exports = { jobUpload, imageUpload, verifyMagic, cleanupTemp, DOC_TYPES };

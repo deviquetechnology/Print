@@ -3,7 +3,9 @@ import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
+import toast from 'react-hot-toast';
 import { api, tokens } from '../lib/api';
+import { connectSocket, ding } from '../lib/socket';
 
 const NAV = [
   ['/admin', BarChart3, 'Dashboard', true],
@@ -37,13 +39,16 @@ export default function AdminLayout() {
     const tick = () => api('/admin/stats', { auth: 'admin' }).then((s) => setPending(s.pendingPayments)).catch(() => {});
     tick();
     const t = setInterval(tick, 30000);
-    return () => clearInterval(t);
+    // live: new manual UPI payment from a shop
+    const sock = connectSocket({ who: 'admin' });
+    sock.on('payment:new', (p) => { ding(); toast.success(`New Payment ${p.amount ? `₹${p.amount} ` : ''}From ${p.shopName}`, { icon: '💰' }); tick(); });
+    return () => { clearInterval(t); sock.disconnect(); };
   }, [me]);
 
   if (me === undefined) return <Spinner full />;
-  if (me === null) return <Navigate to="/admin/login" replace />;
+  if (me === null) return <Navigate to="/login" replace />;
 
-  const logout = () => { tokens.clear('admin'); nav('/admin/login'); };
+  const logout = () => { tokens.clear('admin'); nav('/login', { state: { loggedOut: true } }); };
   const side = (
     <div className="flex h-full flex-col gap-6 p-5">
       <div><Logo to="/admin" /><span className="chip mt-3 bg-brand-950 text-white">Super Admin</span></div>

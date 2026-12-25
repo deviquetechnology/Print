@@ -142,8 +142,12 @@ router.post(
       const payment = await Payment.create({
         ...newPaymentDoc(req, q, 'upi', 'pending'),
         utr,
-        screenshot: { publicId: meta.publicId, resourceType: meta.resourceType, deliveryType: meta.deliveryType, format: meta.format, mimeType: req.file.mimetype },
+        screenshot: {
+          publicId: meta.publicId, storageProvider: meta.storageProvider, filePath: meta.filePath,
+          resourceType: meta.resourceType, deliveryType: meta.deliveryType, format: meta.format, mimeType: req.file.mimetype,
+        },
       });
+      require('../services/realtime').emitToAdmin('payment:new', { id: String(payment._id), shopName: req.shop.name, amount: payment.amount });
       return res.status(201).json({ ok: true, payment: { id: payment._id, status: payment.status, amount: payment.amount } });
     } catch (e) {
       await storage.destroy(meta).catch(() => {});

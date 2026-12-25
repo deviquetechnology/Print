@@ -418,7 +418,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.deepEqual(d.printDefaults, { fontSize: 12, lineHeight: 1.5, margin: 'normal', scale: 'fit', customScale: 100, orientation: 'auto' });
       assert.equal(d.pricing.configured, false);
       const pub = expect(await call('GET', `/public/shops/${shop.slug}`), 200);
-      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false });
+      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false, paymentWhen: 'upload' });
     });
 
     await step('shop rate card + show price + UPI (validation: UPI needs id and rates) + UPI QR upload', async () => {

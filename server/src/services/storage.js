@@ -1,19 +1,23 @@
 /**
  * File storage abstraction.
- *  - cloudinary : production. Customer files + payment screenshots are uploaded with
- *                 type "private" so they are never publicly reachable; the server
- *                 streams them after checking permissions + expiry.
- *  - local      : development only (no Cloudinary account needed). Files saved in server/uploads-dev.
- *  - memory     : used by the automated smoke test (Cloudinary mocked).
+ *  - imagekit   : production for new uploads. Private files are served through
+ *                 short-lived signed URLs after the server checks permissions + expiry.
+ *  - cloudinary : legacy production files remain readable/deletable during migration.
+ *  - local      : development only. Files saved in server/uploads-dev.
+ *  - memory     : used by the automated smoke test.
  */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { Readable } = require('stream');
 const cloudinary = require('cloudinary').v2;
+const ImageKitModule = require('@imagekit/nodejs');
 const { env } = require('../config/env');
 
 const extOf = (name) => path.extname(name || '').toLowerCase().replace('.', '');
+const ImageKit = ImageKitModule.default || ImageKitModule;
+let imagekit;
+let legacyCloudinary;
 
 function cloudinaryDriver() {
   cloudinary.config({
@@ -25,7 +29,7 @@ function cloudinaryDriver() {
 
   return {
     name: 'cloudinary',
-    async upload({ buffer, originalName, mimeType, folder, isPrivate = true }) {
+    async upload({ buffer, filePath, originalName, mimeType, folder, isPrivate = true }) {
       const ext = extOf(originalName);
       // PDFs and images -> "auto" (Cloudinary stores them as image), Word files -> "raw"
       const isRaw = !(mimeType === 'application/pdf' || (mimeType || '').startsWith('image/'));
@@ -37,8 +41,13 @@ function cloudinaryDriver() {
       };
       if (isRaw) options.public_id = `${crypto.randomBytes(12).toString('hex')}.${ext}`; // raw keeps ext in id
       const result = await new Promise((resolve, reject) => {
-        const s = cloudinary.uploader.upload_stream(options, (err, res) => (err ? reject(err) : resolve(res)));
-        s.end(buffer);
+        const s = cloudinary.uploader.upload_stream({ ...options, timeout: 120000 }, (err, res) => (err ? reject(err) : resolve(res)));
+        if (filePath) {
+          // stream from the temp file: never the whole file in RAM
+          const rs = fs.createReadStream(filePath);
+          rs.on('error', reject);
+          rs.pipe(s);
+        } else s.end(buffer);
       });
       return {
         publicId: result.public_id,
@@ -76,6 +85,69 @@ function cloudinaryDriver() {
   };
 }
 
+function getCloudinaryDriver() {
+  if (!legacyCloudinary) legacyCloudinary = cloudinaryDriver();
+  return legacyCloudinary;
+}
+
+function imagekitDriver() {
+  const client = () => {
+    if (!imagekit) {
+      imagekit = new ImageKit({ privateKey: env.imagekit.privateKey, timeout: 120000, maxRetries: 1 });
+    }
+    return imagekit;
+  };
+
+  return {
+    name: 'imagekit',
+    async upload({ buffer, filePath, originalName, mimeType, folder, isPrivate = true }) {
+      const ext = extOf(originalName) || 'bin';
+      const uploadFolder = [env.imagekit.folder, folder]
+        .map((part) => String(part || '').replace(/^\/+|\/+$/g, ''))
+        .filter(Boolean)
+        .join('/');
+      const result = await client().files.upload({
+        file: filePath ? fs.createReadStream(filePath) : buffer,
+        fileName: `${crypto.randomBytes(12).toString('hex')}.${ext}`,
+        folder: `/${uploadFolder}`,
+        isPrivateFile: isPrivate,
+        useUniqueFileName: false,
+        overwriteFile: false,
+      });
+      return {
+        publicId: result.fileId,
+        filePath: result.filePath,
+        resourceType: mimeType === 'application/pdf' || (mimeType || '').startsWith('image/') ? 'image' : 'raw',
+        deliveryType: isPrivate ? 'private' : 'upload',
+        format: ext,
+        size: result.size || (filePath ? fs.statSync(filePath).size : buffer.length),
+        url: isPrivate ? undefined : result.url,
+      };
+    },
+    async download(file) {
+      if (!file.filePath) throw new Error('ImageKit file path is missing');
+      const url = client().helper.buildSrc({
+        urlEndpoint: env.imagekit.urlEndpoint,
+        src: file.filePath,
+        signed: true,
+        expiresIn: 120,
+      });
+      const res = await fetch(url);
+      if (!res.ok) {
+        const e = new Error(`ImageKit download failed (${res.status})`);
+        e.status = res.status === 404 ? 404 : 502;
+        throw e;
+      }
+      return Readable.fromWeb(res.body);
+    },
+    async destroy(file) {
+      if (!file.publicId) throw new Error('ImageKit file ID is missing');
+      await client().files.delete(file.publicId);
+      return true;
+    },
+  };
+}
+
 function localDriver({ memory = false } = {}) {
   const dir = path.join(__dirname, '..', '..', 'uploads-dev');
   const mem = new Map();
@@ -85,7 +157,8 @@ function localDriver({ memory = false } = {}) {
   return {
     name: memory ? 'memory' : 'local',
     _mem: mem,
-    async upload({ buffer, originalName, mimeType, folder, isPrivate = true }) {
+    async upload({ buffer: buf, filePath, originalName, mimeType, folder, isPrivate = true }) {
+      const buffer = buf || fs.readFileSync(filePath);
       const ext = extOf(originalName);
       const publicId = `${folder.replace(/\//g, '_')}_${crypto.randomBytes(10).toString('hex')}.${ext}`;
       if (memory) mem.set(publicId, Buffer.from(buffer));
@@ -120,20 +193,32 @@ function localDriver({ memory = false } = {}) {
 
 let driver = null;
 function getDriver() {
-  if (!driver) {
-    if (env.storageDriver === 'cloudinary') driver = cloudinaryDriver();
-    else if (env.storageDriver === 'memory') driver = localDriver({ memory: true });
-    else driver = localDriver();
-  }
+  if (!driver && env.storageDriver === 'cloudinary') driver = getCloudinaryDriver();
+  else if (!driver && env.storageDriver === 'imagekit') driver = imagekitDriver();
+  else if (!driver && env.storageDriver === 'memory') driver = localDriver({ memory: true });
+  else if (!driver) driver = localDriver();
   return driver;
+}
+
+function driverForFile(file = {}) {
+  const provider = file.storageProvider;
+  if (driver && provider === driver.name) return driver;
+  if (!provider || provider === 'cloudinary') return getCloudinaryDriver();
+  if (provider === 'imagekit') return imagekitDriver();
+  if (provider === 'local') return localDriver();
+  if (provider === 'memory') return localDriver({ memory: true });
+  throw new Error(`Unsupported file storage provider: ${provider}`);
 }
 
 module.exports = {
   setDriver: (d) => { driver = d; },
   localDriver,
-  upload: (opts) => getDriver().upload(opts),
-  download: (file) => getDriver().download(file),
-  destroy: (file) => getDriver().destroy(file),
+  upload: async (opts) => {
+    const active = getDriver();
+    return { ...await active.upload(opts), storageProvider: active.name };
+  },
+  download: (file) => driverForFile(file).download(file),
+  destroy: (file) => driverForFile(file).destroy(file),
   driverName: () => getDriver().name,
   getDriver,
 };

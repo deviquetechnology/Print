@@ -319,10 +319,13 @@ router.post('/settings/upi-qr', imageUpload.single('qr'), verifyMagic, asyncHand
   if (!req.file) throw new HttpError(400, 'Please Choose A QR Image');
   const s = await Setting.getPayment();
   const meta = await storage.upload({ buffer: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: 'settings', isPrivate: false });
-  const old = s.upiQr?.publicId;
-  s.upiQr = { url: meta.url, publicId: meta.publicId };
+  const old = s.upiQr?.publicId ? { ...s.upiQr.toObject() } : null;
+  s.upiQr = {
+    url: meta.url, publicId: meta.publicId, storageProvider: meta.storageProvider, filePath: meta.filePath,
+    resourceType: meta.resourceType, deliveryType: meta.deliveryType,
+  };
   await s.save();
-  if (old) storage.destroy({ publicId: old, resourceType: 'image', deliveryType: 'upload' }).catch(() => {});
+  if (old) storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...old }).catch(() => {});
   res.json({ settings: s });
 }));
 

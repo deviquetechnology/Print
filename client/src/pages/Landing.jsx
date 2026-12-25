@@ -5,7 +5,9 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import {
   QrCode, Upload, Ticket, Printer, ShieldCheck, Timer, MonitorDown, Smartphone, Zap, BellRing, Check, ArrowRight, Menu, X,
+  IndianRupee, LockKeyhole, ChevronDown, Store, PlayCircle,
 } from 'lucide-react';
+import VideoGuide from '../components/VideoGuide';
 import Logo from '../components/Logo';
 import { api } from '../lib/api';
 import { inr } from '../lib/format';
@@ -25,9 +27,32 @@ const FEATURES = [
   { icon: Timer, title: 'Auto Delete After 1–24 Hours', text: 'Files Delete Themselves. Customer Privacy Stays Safe.' },
   { icon: ShieldCheck, title: 'Private Cloud Storage', text: 'Files Are Stored Privately. Only Your Dashboard Can Open Them.' },
   { icon: MonitorDown, title: 'Windows Desktop App', text: 'Pick Your Printer Once. Jobs Print Silently With One Click.' },
-  { icon: BellRing, title: 'New Job Alerts', text: 'Desktop Notification The Moment A Customer Uploads.' },
+  { icon: BellRing, title: 'Real-Time Notifications', text: 'Shop Gets A Ring The Second A File Arrives. Customer\'s Phone Lights Up When You Click Print.' },
   { icon: Zap, title: 'Live Job Queue', text: 'Token, Countdown, Preview, Print, Done. All In One Screen.' },
+  { icon: IndianRupee, title: 'Your Price, Your Rules', text: 'Set B&W And Colour Rates Per Page, Or Type A Final Amount By Hand On Any Job.' },
+  { icon: Ticket, title: 'Pay Now Or After Print', text: 'Show The UPI Pay Button Right After Upload, Or Only Once The Print Is Ready.' },
+  { icon: LockKeyhole, title: 'Secure Login With Captcha', text: 'One Login For Shop And Admin, Protected From Bots And Password Guessing.' },
 ];
+
+const FAQ = [
+  ['Does The Customer Need An App Or Login?', 'No. They Scan Your QR, Upload From Their Phone Browser And Get A Token. That\'s It.'],
+  ['How Does The Customer Know The Print Is Ready?', 'The Moment You Click Print Or Mark Printed, Their Order Page Shows "Printed, Please Collect" With A Sound, Vibration And Notification.'],
+  ['Can I Decide When The Customer Pays?', 'Yes. In Settings Choose "Right After Upload" Or "After Print Is Complete". You Can Also Type A Final Amount On Any Job.'],
+  ['What Happens To The Files?', 'They Are Stored Privately And Deleted Automatically After 1 To 24 Hours, Whatever The Customer Chose.'],
+  ['Which Files Can Be Printed?', 'PDF, JPG, PNG, WEBP, Word (DOC / DOCX) And Text Files, Up To 10 Files Per Order.'],
+];
+
+function FaqItem({ q, a }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="card overflow-hidden">
+      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-center justify-between gap-4 p-5 text-left font-semibold" aria-expanded={open}>
+        {q}<ChevronDown size={18} className={`shrink-0 text-brand-600 transition ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {open && <p className="-mt-1 px-5 pb-5 text-sm text-ink-soft">{a}</p>}
+    </div>
+  );
+}
 
 export default function Landing() {
   const root = useRef(null);
@@ -64,19 +89,20 @@ export default function Landing() {
           <Logo />
           <nav className="hidden items-center gap-7 text-sm font-medium text-ink-soft md:flex">
             <a href="#how" className="hover:text-brand-700">How It Works</a>
+            <a href="#videos" className="hover:text-brand-700">Videos</a>
             <a href="#features" className="hover:text-brand-700">Features</a>
             <a href="#pricing" className="hover:text-brand-700">Pricing</a>
             <a href="#desktop" className="hover:text-brand-700">Desktop App</a>
           </nav>
           <div className="hidden items-center gap-2 md:flex">
-            <Link to="/login" className="btn-outline">Shop Login</Link>
+            <Link to="/login" className="btn-outline">Login</Link>
             <Link to="/register" className="btn-primary">Start Free</Link>
           </div>
           <button className="rounded-xl p-2 md:hidden" onClick={() => setMenu(!menu)} aria-label="Menu">{menu ? <X /> : <Menu />}</button>
         </div>
         {menu && (
           <div className="space-y-1 border-t border-slate-100 bg-white px-4 py-3 md:hidden">
-            {[['#how', 'How It Works'], ['#features', 'Features'], ['#pricing', 'Pricing'], ['#desktop', 'Desktop App']].map(([h, l]) => (
+            {[['#how', 'How It Works'], ['#videos', 'How To Use Videos'], ['#features', 'Features'], ['#pricing', 'Pricing'], ['#desktop', 'Desktop App']].map(([h, l]) => (
               <a key={h} href={h} onClick={() => setMenu(false)} className="block rounded-lg px-2 py-2 font-medium">{l}</a>
             ))}
             <div className="flex gap-2 pt-2"><Link to="/login" className="btn-outline flex-1">Login</Link><Link to="/register" className="btn-primary flex-1">Start Free</Link></div>
@@ -102,10 +128,10 @@ export default function Landing() {
             </motion.p>
             <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.24 }} className="mt-8 flex flex-wrap gap-3">
               <Link to="/register" className="btn-primary btn-lg">Register Your Shop <ArrowRight size={18} /></Link>
-              <a href="#how" className="btn-outline btn-lg">See How It Works</a>
+              <a href="#videos" className="btn-outline btn-lg"><PlayCircle size={18} /> Watch How To Use</a>
             </motion.div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink-soft">
-              {['Free Trial', 'UPI / Razorpay', 'Windows Desktop App'].map((t) => (
+              {['Free Trial', 'Live Notifications', 'UPI / Razorpay', 'Windows Desktop App'].map((t) => (
                 <span key={t} className="flex items-center gap-1.5"><Check size={16} className="text-brand-600" /> {t}</span>
               ))}
             </div>
@@ -142,6 +168,46 @@ export default function Landing() {
             </div>
           ))}
         </div>
+      </section>
+
+      {/* Two sides */}
+      <section className="mx-auto max-w-6xl px-4 pb-6">
+        <div className="grid gap-5 md:grid-cols-2">
+          <div className="reveal card relative overflow-hidden p-7">
+            <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-brand-100/60 blur-2xl" />
+            <div className="relative">
+              <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-brand-50 text-brand-600"><Smartphone size={22} /></div>
+              <h3 className="text-xl font-extrabold">For Customers</h3>
+              <ul className="mt-4 space-y-2.5 text-sm text-ink-soft">
+                {['Scan The Shop QR, No App Needed', 'Upload Files And Choose Copies, Colour, Pages', 'Get A Token Number Instantly', 'Phone Tells You The Moment It Is Printed', 'Pay By UPI Or At The Counter'].map((t) => (
+                  <li key={t} className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0 text-brand-600" /> {t}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+          <div className="reveal card relative overflow-hidden bg-gradient-to-br from-brand-600 to-brand-800 p-7 text-white">
+            <div className="relative">
+              <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-white/15"><Store size={22} /></div>
+              <h3 className="text-xl font-extrabold">For Shopkeepers</h3>
+              <ul className="mt-4 space-y-2.5 text-sm text-brand-50">
+                {['New Job Rings On Your Dashboard Instantly', 'Preview, Edit And Print In One Click', 'Set Your Own Per Page Rates', 'Choose: Payment Before Or After Print', 'Files Delete Themselves, Privacy Safe'].map((t) => (
+                  <li key={t} className="flex items-start gap-2"><Check size={16} className="mt-0.5 shrink-0" /> {t}</li>
+                ))}
+              </ul>
+              <Link to="/register" className="btn mt-6 bg-white text-brand-700 hover:bg-brand-50">Register Your Shop <ArrowRight size={16} /></Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Videos */}
+      <section id="videos" className="mx-auto max-w-6xl px-4 py-20">
+        <div className="reveal mx-auto max-w-2xl text-center">
+          <p className="text-sm font-bold uppercase tracking-widest text-brand-600">How To Use</p>
+          <h2 className="mt-2 text-3xl font-extrabold sm:text-4xl">Watch And Start In Minutes</h2>
+          <p className="mt-3 text-ink-soft">Short Videos For Customers And Shopkeepers.</p>
+        </div>
+        <div className="mt-10"><VideoGuide /></div>
       </section>
 
       {/* Features */}
@@ -186,6 +252,15 @@ export default function Landing() {
             </div>
           ))}
         </div>
+      </section>
+
+      {/* FAQ */}
+      <section id="faq" className="mx-auto max-w-3xl px-4 pb-20">
+        <div className="reveal text-center">
+          <p className="text-sm font-bold uppercase tracking-widest text-brand-600">FAQ</p>
+          <h2 className="mt-2 text-3xl font-extrabold sm:text-4xl">Questions, Answered</h2>
+        </div>
+        <div className="mt-8 space-y-3">{FAQ.map(([q, a]) => <FaqItem key={q} q={q} a={a} />)}</div>
       </section>
 
       {/* Desktop */}

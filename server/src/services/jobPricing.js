@@ -154,7 +154,7 @@ function publicPricing(shop) {
   const p = shop.pricing || {};
   const configured = pricingConfigured(p);
   const upiReady = !!(p.acceptUpi && p.upiId);
-  const out = { showPrice: !!(p.showPrice && configured), acceptUpi: !!(upiReady && configured) };
+  const out = { showPrice: !!(p.showPrice && configured), acceptUpi: !!(upiReady && configured), paymentWhen: p.paymentWhen === 'after_print' ? 'after_print' : 'upload' };
   if (out.showPrice) {
     out.mode = p.mode || 'simple';
     out.otherSizeExtra = Number(p.otherSizeExtra) || 0;
