@@ -187,7 +187,10 @@ function PayPanel({ order, data, onUpdate }) {
     a.download = `Pay-${inr(amount).replace(/[^0-9.]/g, '')}-Token${order.token}.png`;
     a.click();
   };
-  const showApps = pm.upiApp && mobile;
+  // Personal UPI ids: the app button (upi:// link with amount from a website) triggers the bank's
+  // "risky payment" warning and gets declined. Show it only for business/merchant UPI ids.
+  const showApps = pm.upiApp && mobile && data.upiMerchant;
+  const copyUpi = async () => { try { await navigator.clipboard.writeText(pay.upi.pa); toast.success('UPI ID Copied'); } catch { toast.error(pay.upi.pa); } };
   const showQr = pm.qr && pay.upi.qrDataUrl;
   const showShopQr = pm.shopQr && pay.upi.shopQrUrl;
   return (
@@ -196,7 +199,10 @@ function PayPanel({ order, data, onUpdate }) {
         <h3 className="text-lg font-bold">Pay {inr(amount)}</h3>
         {pay.status === 'at_shop' && <span className="chip bg-brand-50 text-brand-700">Paying At Shop</span>}
       </div>
-      <p className="text-sm text-ink-soft">To {pay.upi.pn} · {pay.upi.pa}</p>
+      <p className="text-sm text-ink-soft">To {pay.upi.pn} · {pay.upi.pa} <button type="button" className="ml-1 font-semibold text-brand-600 underline" onClick={copyUpi}>Copy</button></p>
+      {mobile && !data.upiMerchant && (
+        <p className="mt-2 rounded-xl bg-amber-50 p-2 text-xs text-amber-800">Open GPay / PhonePe / Paytm → Scan → Upload The QR From Gallery, Or Pay To The UPI ID Above And Enter {inr(amount)}.</p>
+      )}
 
       {showApps && (
         <div className="mt-4 grid gap-2">

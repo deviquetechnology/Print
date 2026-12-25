@@ -56,7 +56,7 @@ function PricingCard() {
   const save = async (patch = {}) => {
     setBusy(true);
     try {
-      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, paymentWhen: p.paymentWhen || 'upload', mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', showBill: p.showBill !== false, payMethods: { ...PM_DEFAULT, ...(p.payMethods || {}) }, ...patch };
+      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, paymentWhen: p.paymentWhen || 'upload', mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', upiMerchant: !!p.upiMerchant, showBill: p.showBill !== false, payMethods: { ...PM_DEFAULT, ...(p.payMethods || {}) }, ...patch };
       const d = await api('/shop/pricing', { method: 'PUT', auth: 'shop', body });
       setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } });
       toast.success('Pricing Saved');
@@ -170,6 +170,7 @@ function PricingCard() {
 
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
         <div><label className="label">Shop UPI ID</label><input className="input" placeholder="yourshop@okicici" value={p.upiId || ''} onChange={(e) => setP({ ...p, upiId: e.target.value.trim() })} /></div>
+        <div className="sm:col-span-2 space-y-1"><Toggle checked={!!p.upiMerchant} onChange={(v) => setP({ ...p, upiMerchant: v })} label="This Is A Business / Merchant UPI ID" /><p className="pl-14 text-xs text-ink-mute">Turn On Only For PhonePe Business, GPay For Business, Paytm Business Or A Bank Merchant UPI. Personal UPI IDs Get A "Risky Payment" Warning And Get Declined When Opened From A Website, So The UPI App Button Stays Hidden For Them (Customers Scan The QR Instead).</p></div>
         <div><label className="label">Payee Name</label><input className="input" placeholder="Sharma Xerox" maxLength={60} value={p.upiPayeeName || ''} onChange={(e) => setP({ ...p, upiPayeeName: e.target.value })} /></div>
         <div className="sm:col-span-2">
           <label className="label">UPI QR Image (Optional)</label>

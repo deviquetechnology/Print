@@ -54,12 +54,9 @@ export const round2 = (n) => Math.round(n * 100) / 100;
 /** UPI app buttons, all built from the same params the server sent */
 export function upiApps(upi) {
   const q = ['pa', 'pn', 'am', 'cu', 'tn'].map((k) => `${k}=${encodeURIComponent(upi[k] ?? '').replace(/%40/g, '@')}`).join('&');
-  return [
-    { id: 'any', label: 'Pay With UPI App', href: `upi://pay?${q}`, primary: true },
-    { id: 'gpay', label: 'Google Pay', href: `tez://upi/pay?${q}` },
-    { id: 'phonepe', label: 'PhonePe', href: `phonepe://pay?${q}` },
-    { id: 'paytm', label: 'Paytm', href: `paytmmp://pay?${q}` },
-  ];
+  // Only the standard upi:// intent. App-specific schemes (tez://, phonepe://, paytmmp://) are
+  // deprecated and are the ones most often blocked as "risky" by the banks.
+  return [{ id: 'any', label: 'Pay With UPI App', href: `upi://pay?${q}`, primary: true }];
 }
 
 export const PAYMENT_LABELS = {

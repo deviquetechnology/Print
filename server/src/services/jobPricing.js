@@ -162,6 +162,7 @@ function publicPricing(shop) {
     paymentWhen: p.paymentWhen === 'after_print' ? 'after_print' : 'upload',
     showBill: on(p.showBill),
     payMethods: { upiApp: on(pm.upiApp), qr: on(pm.qr), shopQr: on(pm.shopQr), cash: on(pm.cash) },
+    upiMerchant: !!p.upiMerchant,
   };
   // shop turned every online method off -> treat as cash only
   if (!out.payMethods.upiApp && !out.payMethods.qr && !out.payMethods.shopQr) out.acceptUpi = false;

@@ -1,11 +1,3 @@
-/**
- * File storage abstraction.
- *  - imagekit   : production for new uploads. Private files are served through
- *                 short-lived signed URLs after the server checks permissions + expiry.
- *  - cloudinary : legacy records are unsupported; re-upload those files to ImageKit.
- *  - local      : development only. Files saved in server/uploads-dev.
- *  - memory     : used by the automated smoke test.
- */
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -16,6 +8,7 @@ const { callExternal } = require('./resilience');
 
 const extOf = (name) => path.extname(name || '').toLowerCase().replace('.', '');
 const ImageKit = ImageKitModule.default || ImageKitModule;
+const toFile = ImageKitModule.toFile || (ImageKitModule.default && ImageKitModule.default.toFile);
 let imagekit;
 
 function imagekitDriver() {
@@ -34,9 +27,13 @@ function imagekitDriver() {
         .map((part) => String(part || '').replace(/^\/+|\/+$/g, ''))
         .filter(Boolean)
         .join('/');
+      const fileName = `${crypto.randomBytes(12).toString('hex')}.${ext}`;
+      // ImageKit SDK v7 does not accept a raw Buffer (it gets sent as file[0], file[1]... and the
+      // upload fails). Wrap buffers (shop UPI QR, payment screenshots, admin images) with toFile.
+      const file = filePath ? fs.createReadStream(filePath) : await toFile(buffer, fileName, { type: mimeType || 'application/octet-stream' });
       const result = await client().files.upload({
-        file: filePath ? fs.createReadStream(filePath) : buffer,
-        fileName: `${crypto.randomBytes(12).toString('hex')}.${ext}`,
+        file,
+        fileName,
         folder: `/${uploadFolder}`,
         isPrivateFile: isPrivate,
         useUniqueFileName: false,

@@ -244,6 +244,7 @@ async function customerPriceView(shop, job, { withQr = false } = {}) {
     paymentWhen: pub.paymentWhen,
     showBill: true,
     payMethods: pub.payMethods,
+    upiMerchant: pub.upiMerchant,
     amount: pub.showPrice || pub.acceptUpi || manual || pub.paymentWhen === 'after_print' ? job.amount : null,
     pricePartial: pub.showPrice && !manual ? job.pricePartial : false,
     breakdown: pub.showPrice && !manual ? job.files.map((f) => ({ name: f.originalName, pages: f.pages, pagesEstimated: f.pagesEstimated, copies: f.options.copies, price: f.price })) : [],

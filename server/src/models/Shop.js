@@ -39,6 +39,9 @@ const shopSchema = new mongoose.Schema(
       otherSizeExtra: { type: Number, default: 0 }, // simple mode: extra per page for A3 / Legal / Letter
       upiId: { type: String, trim: true, default: '' },
       upiPayeeName: { type: String, trim: true, default: '' },
+      // true only for a BUSINESS / merchant UPI id (PhonePe Business, GPay for Business, Paytm Business, bank merchant QR).
+      // Personal UPI ids get the "This payment may be risky" warning + decline when opened from a website with an amount.
+      upiMerchant: { type: Boolean, default: false },
       upiQr: { url: String, publicId: String, storageProvider: String, filePath: String, resourceType: String, deliveryType: String },
     },
     // Default print formatting (shopkeeper never has to touch these)

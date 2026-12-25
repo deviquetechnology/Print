@@ -17,8 +17,8 @@ const DOC_TYPES = {
   '.txt': ['text/plain'],
 };
 const IMAGE_TYPES = {
-  '.jpg': ['image/jpeg'],
-  '.jpeg': ['image/jpeg'],
+  '.jpg': ['image/jpeg', 'image/jpg', 'image/pjpeg'],
+  '.jpeg': ['image/jpeg', 'image/jpg', 'image/pjpeg'],
   '.png': ['image/png'],
   '.webp': ['image/webp'],
 };
@@ -53,7 +53,12 @@ function makeUpload(allowed, { maxFiles = 1, maxMb = env.maxFileMb, disk = false
     storage: disk ? diskStorage : multer.memoryStorage(),
     limits: { fileSize: maxMb * 1024 * 1024, files: maxFiles, fields: 30, fieldSize: 64 * 1024 },
     fileFilter: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || '').toLowerCase();
+      let ext = path.extname(file.originalname || '').toLowerCase();
+      // Phones often send names without an extension (e.g. "1000012345" or "image") - use the mime type
+      if (!allowed[ext]) {
+        const byMime = Object.keys(allowed).find((k) => allowed[k].includes(file.mimetype) && !allowed[k].includes('application/octet-stream'));
+        if (byMime) { ext = byMime; file.originalname = `${file.originalname || 'file'}${byMime}`; }
+      }
       const mimes = allowed[ext];
       if (!mimes || !mimes.includes(file.mimetype)) {
         return cb(new HttpError(400, `File Type Not Allowed: ${file.originalname}. Allowed: ${Object.keys(allowed).join(', ')}`, 'BAD_FILE_TYPE'));
@@ -97,6 +102,6 @@ const verifyMagic = (req, _res, next) => {
 };
 
 const jobUpload = makeUpload(DOC_TYPES, { maxFiles: env.maxFilesPerJob, disk: true });
-const imageUpload = makeUpload(IMAGE_TYPES, { maxFiles: 1, maxMb: 5 });
+const imageUpload = makeUpload(IMAGE_TYPES, { maxFiles: 1, maxMb: 10 });
 
 module.exports = { jobUpload, imageUpload, verifyMagic, cleanupTemp, DOC_TYPES };

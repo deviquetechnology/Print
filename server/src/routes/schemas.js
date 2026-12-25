@@ -58,6 +58,7 @@ module.exports = {
     otherSizeExtra: money.optional(),
     upiId: upiId.optional(),
     upiPayeeName: z.string().trim().max(60).optional(),
+    upiMerchant: z.boolean().optional(),
     // upload = customer sees price + Pay right after upload, after_print = only after the shop prints
     paymentWhen: z.enum(['upload', 'after_print']).optional(),
     showBill: z.boolean().optional(),
