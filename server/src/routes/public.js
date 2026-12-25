@@ -180,7 +180,10 @@ router.post(
     } catch (e) {
       console.error('[upload] storage failed', e.message);
       await Promise.allSettled(uploaded.map((u) => storage.destroy(u)));
-      throw new HttpError(502, 'Upload Failed. Please Try Again.', 'STORAGE_ERROR');
+      const message = env.storageDriver === 'imagekit' && e.status === 403
+        ? 'ImageKit Rejected The Upload (403). Verify The Active Private Key And Account Permissions.'
+        : 'Upload Failed. Please Try Again.';
+      throw new HttpError(502, message, 'STORAGE_ERROR');
     }
 
     const now = new Date();

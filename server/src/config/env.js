@@ -67,6 +67,9 @@ function assertEnv() {
     ['privateKey', 'urlEndpoint'].forEach((k) => {
       if (!env.imagekit[k]) missing.push(`IMAGEKIT_${k.replace(/[A-Z]/g, (m) => '_' + m).toUpperCase()}`);
     });
+    if (env.imagekit.privateKey && !env.imagekit.privateKey.startsWith('private_')) {
+      missing.push('IMAGEKIT_PRIVATE_KEY (must be the ImageKit Private API key starting with private_)');
+    }
   }
   if (env.storageDriver === 'cloudinary' || (env.isProd && env.storageDriver === 'imagekit')) {
     ['cloudName', 'apiKey', 'apiSecret'].forEach((k) => {

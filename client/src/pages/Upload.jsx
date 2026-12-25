@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode } from 'lucide-react';
+import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode, Eye, Download } from 'lucide-react';
 import { api, API_BASE, assetUrl, newIdempotencyKey } from '../lib/api';
 import { connectSocket, browserNotify, askNotifyPermission, ding } from '../lib/socket';
 import { bytes, fileKind, inr } from '../lib/format';
 import { countFilePages, pagesInRange, rateFor, round2, upiApps } from '../lib/pricing';
 import Spinner from '../components/Spinner';
+import Modal from '../components/Modal';
 
 const DEFAULT_OPTS = { copies: 1, color: 'bw', sides: 'single', pageRange: '', paperSize: 'A4' };
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt,application/pdf,image/*,text/plain';
@@ -29,6 +30,41 @@ function FileIcon({ file }) {
   return <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${k === 'pdf' ? 'bg-red-50 text-red-500' : k === 'image' ? 'bg-emerald-50 text-emerald-600' : 'bg-brand-50 text-brand-600'}`}><Icon size={20} /></div>;
 }
 
+function FilePreview({ file, onClose }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => {
+    setUrl('');
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+
+  const extension = (file.name.split('.').pop() || '').toLowerCase();
+  const isImage = file.type.startsWith('image/');
+  const isPdf = file.type === 'application/pdf' || extension === 'pdf';
+  const isText = file.type === 'text/plain' || extension === 'txt';
+  const supported = isImage || isPdf || isText;
+
+  return (
+    <Modal open onClose={onClose} title={file.name} wide>
+      {url && supported ? (
+        isImage
+          ? <img src={url} alt={file.name} className="mx-auto max-h-[70vh] max-w-full rounded-xl object-contain" />
+          : <iframe src={url} title={`Preview: ${file.name}`} className="h-[70vh] w-full rounded-xl border border-slate-200" />
+      ) : (
+        <p className="rounded-xl bg-slate-50 p-5 text-sm text-ink-soft">
+          {supported ? 'Preparing preview…' : 'Browser preview is not available for Word documents. Download the file to open it.'}
+        </p>
+      )}
+      <div className="mt-4 flex justify-end">
+        {url
+          ? <a href={url} download={file.name} className="btn-outline"><Download size={16} /> Download File</a>
+          : <button type="button" className="btn-outline" disabled><Download size={16} /> Download File</button>}
+      </div>
+    </Modal>
+  );
+}
+
 /** Live estimate for one file (display only; the server recalculates) */
 function estimate(item, pricing) {
   const info = item.pages;
@@ -38,7 +74,7 @@ function estimate(item, pricing) {
   return { pages, estimated: info.estimated, price: round2(pages * item.options.copies * rateFor(pricing, item.options)), rate: rateFor(pricing, item.options) };
 }
 
-function FileCard({ item, onChange, onRemove, index, pricing }) {
+function FileCard({ item, onChange, onRemove, onPreview, index, pricing }) {
   const o = item.options;
   const est = estimate(item, pricing);
   const set = (patch) => onChange({ ...item, options: { ...o, ...patch } });
@@ -53,6 +89,7 @@ function FileCard({ item, onChange, onRemove, index, pricing }) {
             {item.pages?.totalPages ? ` · ${item.pages.totalPages}${item.pages.estimated ? '~' : ''} Page${item.pages.totalPages > 1 ? 's' : ''}` : ''}
           </p>
         </div>
+        <button type="button" className="btn-soft btn-sm shrink-0" onClick={() => onPreview(item.file)} aria-label={`Preview ${item.file.name}`}><Eye size={14} /> Preview</button>
         <button type="button" onClick={onRemove} className="rounded-lg p-2 text-ink-mute hover:bg-red-50 hover:text-red-500" aria-label="Remove"><Trash2 size={17} /></button>
       </div>
       <div className="mt-4 grid gap-3">
@@ -336,6 +373,7 @@ export default function UploadPage() {
   const [info, setInfo] = useState(null);
   const [error, setError] = useState('');
   const [items, setItems] = useState([]);
+  const [previewFile, setPreviewFile] = useState(null);
   const [form, setForm] = useState({ customerName: '', customerPhone: '', note: '', retentionHours: 24 });
   const [progress, setProgress] = useState(null);
   const [phase, setPhase] = useState('');
@@ -453,6 +491,7 @@ export default function UploadPage() {
               {items.map((it, i) => (
                 <FileCard key={it.id} index={i} item={it} pricing={pricing}
                   onChange={(n) => setItems(items.map((x) => (x.id === it.id ? n : x)))}
+                  onPreview={setPreviewFile}
                   onRemove={() => setItems(items.filter((x) => x.id !== it.id))} />
               ))}
             </AnimatePresence>
@@ -522,6 +561,7 @@ export default function UploadPage() {
         )}
         <p className="pt-2 text-center text-[11px] text-ink-mute">Powered By Devique Print · Devique Technology</p>
       </main>
+      {previewFile && <FilePreview file={previewFile} onClose={() => setPreviewFile(null)} />}
     </div>
   );
 }

@@ -237,7 +237,7 @@ function ScreenshotModal({ job, onClose }) {
   );
 }
 
-function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
+function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [], onFilePrinted, onPrintProgressClear }) {
   const [busy, setBusy] = useState('');
   const act = async (key, fn) => {
     setBusy(key);
@@ -248,10 +248,15 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
     if (r.needsDownload) {
       toast('Word File: Downloading. Print It From MS Word.', { icon: '📄' });
       await downloadBlob(`/shop/jobs/${job._id}/files/${file._id}?download=1`, 'shop', file.originalName);
-    } else if (r.silent) toast.success(`Sent To ${r.printer}`);
+    } else if (r.silent) {
+      onFilePrinted(job, file);
+      toast.success(`Sent To ${r.printer}`);
+    } else if (r.dialog) {
+      const reason = await waitForPrintEnd(job._id);
+      if (reason === 'afterprint') onFilePrinted(job, file);
+    }
   });
   const printAll = () => act('printall', async () => {
-    let stopped = false;
     for (const [i, f] of job.files.entries()) {
       // eslint-disable-next-line no-await-in-loop
       const r = await printJobFile(job, f, { step: job.files.length > 1 ? { index: i + 1, total: job.files.length } : undefined });
@@ -260,17 +265,27 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
       if (r.dialog) {
         // wait until the print window is closed (afterprint) or the shopkeeper clicks Next / Back To Jobs
         // eslint-disable-next-line no-await-in-loop
-        const reason = await waitForPrintEnd();
-        if (reason === 'back' || reason === 'unmount') { stopped = true; break; }
+        const reason = await waitForPrintEnd(job._id);
+        if (reason !== 'afterprint' && reason !== 'next') break;
+        onFilePrinted(job, f);
       }
-    }
-    if (!stopped && job.status === 'pending') {
-      await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status: 'printed' } });
-      onChanged();
+      if (r.silent) onFilePrinted(job, f);
     }
   });
   const setStatus = (status) => act(status, async () => {
     await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status } });
+    onChanged();
+  });
+  const printedFileIds = new Set(printedFiles);
+  const allFilesPrinted = job.files.length > 0 && job.files.every((file) => printedFileIds.has(file._id));
+  const printComplete = job.status === 'printed' || allFilesPrinted;
+  const finishJob = () => act('done', async () => {
+    if (job.status === 'pending') {
+      await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status: 'printed' } });
+    }
+    await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status: 'done' } });
+    onPrintProgressClear(job._id);
+    toast.success(`Token #${job.token}: Print Completed Successfully`);
     onChanged();
   });
   const del = () => {
@@ -350,7 +365,8 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot }) {
         {live && (
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
             <button type="button" className="btn-primary flex-1 sm:flex-none" onClick={printAll} disabled={!!busy}><Printer size={16} /> {busy === 'printall' ? 'Printing…' : 'Print All'}</button>
-            {job.status !== 'done' && <button type="button" className="btn-soft flex-1 sm:flex-none" onClick={() => setStatus(job.status === 'pending' ? 'printed' : 'done')} disabled={!!busy}><CheckCheck size={16} /> {job.status === 'pending' ? 'Mark Printed' : 'Mark Done'}</button>}
+            {job.status !== 'done' && <button type="button" className="btn-soft flex-1 sm:flex-none" onClick={printComplete ? finishJob : () => setStatus('printed')} disabled={!!busy}><CheckCheck size={16} /> {printComplete ? 'Print Complete · Mark Done' : 'Mark Printed'}</button>}
+            {!printComplete && printedFiles.length > 0 && <p className="w-full self-center text-xs text-ink-mute">Printed {printedFiles.length} of {job.files.length} files</p>}
           </div>
         )}
       </div>
@@ -397,6 +413,7 @@ export default function Dashboard() {
   const [shot, setShot] = useState(null);
   const [defaults, setDefaults] = useState(PRINT_DEFAULTS);
   const [printer, setPrinter] = useState(null);
+  const [printProgress, setPrintProgress] = useState({});
   const seen = useRef(null);
 
   const load = useCallback(async () => {
@@ -463,14 +480,37 @@ export default function Dashboard() {
     setPreview({ job: null, file: null });
     if (fromPop !== true && window.history.state?.dpPreview) window.history.back();
   }, []);
-  const printFromPreview = (job, file) => {
+  const recordPrintedFile = (job, file) => {
+    setPrintProgress((previous) => {
+      const printed = new Set(previous[job._id] || []);
+      printed.add(file._id);
+      return { ...previous, [job._id]: Array.from(printed) };
+    });
+  };
+  const clearPrintProgress = (jobId) => {
+    setPrintProgress((previous) => {
+      const next = { ...previous };
+      delete next[jobId];
+      return next;
+    });
+  };
+  const printFromPreview = async (job, file) => {
     closePreview();
-    printJobFile(job, file).then((r) => {
+    try {
+      const r = await printJobFile(job, file);
       if (r.needsDownload) {
         toast('Word File: Downloading. Print It From MS Word.', { icon: '📄' });
-        downloadBlob(`/shop/jobs/${job._id}/files/${file._id}?download=1`, 'shop', file.originalName);
-      } else if (r.silent) toast.success(`Sent To ${r.printer}`);
-    }).catch((e) => toast.error(e.message));
+        await downloadBlob(`/shop/jobs/${job._id}/files/${file._id}?download=1`, 'shop', file.originalName);
+      } else if (r.silent) {
+        recordPrintedFile(job, file);
+        toast.success(`Sent To ${r.printer}`);
+      } else if (r.dialog) {
+        const reason = await waitForPrintEnd(job._id);
+        if (reason === 'afterprint') recordPrintedFile(job, file);
+      }
+    } catch (e) {
+      toast.error(e.message);
+    }
   };
   const onSavedEdit = (job) => {
     setEdit({ job: null, file: null });
@@ -534,7 +574,8 @@ export default function Dashboard() {
         )}
         <AnimatePresence>
           {jobs?.map((j) => (
-            <JobCard key={j._id} job={j} onChanged={load} onPreview={(job, file) => setPreview({ job, file })}
+            <JobCard key={j._id} job={j} onChanged={load} printedFiles={printProgress[j._id]} onFilePrinted={recordPrintedFile} onPrintProgressClear={clearPrintProgress}
+              onPreview={(job, file) => setPreview({ job, file })}
               onEdit={(job, file) => setEdit({ job, file })} onShot={setShot} />
           ))}
         </AnimatePresence>

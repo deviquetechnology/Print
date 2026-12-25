@@ -46,12 +46,14 @@ export async function buildPrintable(job, file, blob, { forDesktop = false } = {
 // dialog is open, and to return focus to the job card after printing.
 const emit = (detail) => window.dispatchEvent(new CustomEvent('dp:print', { detail }));
 let current = null;
+let lastEnd = null;
 
 /** Ends the current print session: removes the hidden iframe and tells the dashboard */
 export function endPrintSession(reason = 'closed') {
   if (!current) return;
   const s = current;
   current = null;
+  lastEnd = { jobId: s.jobId, reason };
   clearTimeout(s.timer);
   clearTimeout(s.loadTimer);
   window.removeEventListener('afterprint', s.onAfter);
@@ -86,6 +88,7 @@ export function printInIframe(printable, { jobId, title, step } = {}) {
     // safety net: a session never stays open for ever
     session.timer = setTimeout(() => endPrintSession('timeout'), 3 * 60 * 1000);
     current = session;
+    lastEnd = null;
     emit({ state: 'start', jobId, title, step });
 
     iframe.onload = () => {
@@ -141,11 +144,18 @@ export async function printJobFile(job, file, { step } = {}) {
 }
 
 /** Resolves with the end reason once the current print session ends ('none' if no session) */
-export function waitForPrintEnd() {
+export function waitForPrintEnd(jobId) {
   return new Promise((resolve) => {
-    if (!current) { resolve('none'); return; }
+    if (!current) {
+      resolve(lastEnd?.jobId === jobId ? lastEnd.reason : 'none');
+      return;
+    }
+    if (jobId && current.jobId !== jobId) { resolve('none'); return; }
     const h = (e) => {
-      if (e.detail?.state === 'end') { window.removeEventListener('dp:print', h); resolve(e.detail.reason); }
+      if (e.detail?.state === 'end' && (!jobId || e.detail.jobId === jobId)) {
+        window.removeEventListener('dp:print', h);
+        resolve(e.detail.reason);
+      }
     };
     window.addEventListener('dp:print', h);
   });
