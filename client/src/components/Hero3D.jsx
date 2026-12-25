@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 
@@ -29,7 +29,7 @@ function useQrTexture() {
     finder(0, 0); finder(size - 7, 0); finder(0, size - 7);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    t.anisotropy = 8;
+    t.anisotropy = 4;
     return t;
   }, []);
 }
@@ -95,6 +95,25 @@ function Paper({ position, rotation, speed, scale = 1, color = '#ffffff' }) {
   );
 }
 
+/** Watches ~2 seconds of frames after warm-up; a device that cannot keep ~24 fps gets the static hero instead. */
+function FpsGuard({ onSlow }) {
+  const warm = useRef(0);
+  const samples = useRef([]);
+  const done = useRef(false);
+  useFrame((_s, dt) => {
+    if (done.current) return;
+    if (warm.current < 3) { warm.current += 1; return; } // first frames compile shaders / upload textures
+    samples.current.push(dt);
+    const total = samples.current.reduce((a, b) => a + b, 0);
+    if (samples.current.length >= 30 || total > 2) {
+      done.current = true;
+      const sorted = samples.current.slice().sort((a, b) => a - b);
+      if (sorted[Math.floor(sorted.length / 2)] > 1 / 24) onSlow?.();
+    }
+  });
+  return null;
+}
+
 function Rings() {
   const ref = useRef();
   useFrame((_s, dt) => { if (ref.current) ref.current.rotation.z += dt * 0.15; });
@@ -106,20 +125,47 @@ function Rings() {
   );
 }
 
-export default function Hero3D() {
+/**
+ * Loaded only on capable desktops, after first paint / idle (see Landing).
+ * Renders only while on screen and the tab is visible (frameloop "never" otherwise), dpr capped at 1.5.
+ */
+export default function Hero3D({ onReady, onSlow }) {
   const pointer = useRef({ x: 0, y: 0 });
+  const wrap = useRef(null);
+  const [active, setActive] = useState(true);
+
+  useEffect(() => {
+    const el = wrap.current;
+    let onScreen = true;
+    const update = () => setActive(onScreen && !document.hidden);
+    const io = 'IntersectionObserver' in window
+      ? new IntersectionObserver(([e]) => { onScreen = e.isIntersecting; update(); }, { threshold: 0.01 })
+      : null;
+    if (io && el) io.observe(el);
+    document.addEventListener('visibilitychange', update);
+    return () => { if (io) io.disconnect(); document.removeEventListener('visibilitychange', update); };
+  }, []);
+
   return (
     <div
+      ref={wrap}
       className="h-full w-full"
       onPointerMove={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         pointer.current = { x: ((e.clientX - r.left) / r.width) * 2 - 1, y: ((e.clientY - r.top) / r.height) * 2 - 1 };
       }}
     >
-      <Canvas camera={{ position: [0, 0, 7.6], fov: 42 }} dpr={[1, 1.75]} gl={{ antialias: true, alpha: true }}>
+      <Canvas
+        camera={{ position: [0, 0, 7.6], fov: 42 }}
+        dpr={[1, 1.5]}
+        frameloop={active ? 'always' : 'never'}
+        gl={{ antialias: true, alpha: true, powerPreference: 'low-power' }}
+        onCreated={() => requestAnimationFrame(() => onReady?.())}
+      >
         <ambientLight intensity={0.9} />
         <directionalLight position={[3, 4, 5]} intensity={1.4} />
         <pointLight position={[-4, -2, 3]} intensity={30} color="#599AFF" />
+        <FpsGuard onSlow={onSlow} />
         <Rings />
         <Phone pointer={pointer} />
         <Paper position={[-1.75, 1.25, -0.4]} rotation={[0.2, 0.5, 0.25]} speed={0.9} />

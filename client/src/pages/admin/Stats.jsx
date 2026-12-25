@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Store, BadgeCheck, IndianRupee, Printer, Hourglass, Ban } from 'lucide-react';
-import { api } from '../../lib/api';
+import { adminStats } from '../../lib/adminStats';
 import { inr } from '../../lib/format';
 import Spinner from '../../components/Spinner';
 import { PageHead } from './ui';
 
 export default function Stats() {
   const [s, setS] = useState(null);
-  useEffect(() => { api('/admin/stats', { auth: 'admin' }).then(setS).catch(() => {}); }, []);
+  useEffect(() => { adminStats().then(setS).catch(() => {}); }, []);
   if (!s) return <Spinner full />;
   const cards = [
     [Store, 'Total Shops', s.shops, '/admin/shops'],

@@ -37,8 +37,8 @@ printqr/
 If the shop's subscription has expired (or the shop is suspended), the upload page shows **"Shop Not Active"** and the server refuses uploads.
 
 ### File expiry (privacy)
-* Every job has `expiresAt`. New files are stored on ImageKit as private assets; historical Cloudinary files remain accessible during the storage migration.
-* A **node-cron** job runs every 5 minutes: deletes expired files from their original storage provider and marks jobs `expired`.
+* Every job has `expiresAt`. Files are stored on ImageKit as private assets.
+* A **node-cron** job runs every 5 minutes: deletes expired ImageKit files and marks jobs `expired`. Legacy Cloudinary records are not downloadable or deleted by this version.
 * A **MongoDB TTL index** (`purgeAt`) removes old job records automatically 7 days after expiry (`JOB_RECORD_RETENTION_DAYS`).
 * Download / print checks `expiresAt` on every request, so an expired file can **never** be downloaded even if cron has not run yet.
 
@@ -102,7 +102,7 @@ Defaults: **font 12pt, line height 1.5, Normal margins (12.7 mm), Fit To Page, A
 * **Node.js 18.17+** (20 or 22 recommended)
 * A free **MongoDB Atlas** cluster
 * An **ImageKit** account for new production uploads
-* Keep the existing **Cloudinary** account credentials configured until all older Cloudinary files are no longer needed
+* Existing Cloudinary files are not supported by this ImageKit-only version; customers must re-upload them.
 * A **Razorpay** account (only if you want online payment)
 * For the desktop `.exe`: a **Windows** PC (building on Windows is easiest)
 
@@ -122,7 +122,6 @@ Defaults: **font 12pt, line height 1.5, Normal margins (12.7 mm), Fit To Page, A
 1. Go to <https://imagekit.io> → create an account.
 2. In the ImageKit dashboard, copy the **Private Key** and the **URL Endpoint**.
 3. Configure `IMAGEKIT_PRIVATE_KEY`, `IMAGEKIT_URL_ENDPOINT`, and `STORAGE_DRIVER=imagekit` in the server environment. New uploads are private; the API serves them only after authorization and expiry checks.
-4. Keep the Cloudinary credentials available for historical file records, which do not have an ImageKit provider tag.
 
 ### Step 3: Razorpay (optional)
 1. Go to <https://dashboard.razorpay.com> → sign up → use **Test Mode** first.
@@ -153,7 +152,6 @@ Fill these (see `server/.env.example` for all):
 | `STORAGE_DRIVER` | `imagekit` | `local` = dev only, saves to `server/uploads-dev` |
 | `IMAGEKIT_PRIVATE_KEY` | ImageKit private key | Keep it secret; set in Render Environment |
 | `IMAGEKIT_URL_ENDPOINT` | `https://ik.imagekit.io/your_imagekit_id` | Needed to generate signed download URLs |
-| `CLOUDINARY_CLOUD_NAME` / `_API_KEY` / `_API_SECRET` | Existing Cloudinary account | Retain while old records still point to Cloudinary |
 | `RAZORPAY_KEY_ID` / `_KEY_SECRET` / `_WEBHOOK_SECRET` | | Optional |
 | `MAX_FILE_MB` | `10` | App limit per file; ImageKit Free plan allows up to 25 MB |
 
@@ -202,7 +200,7 @@ cd server && npm start          # NODE_ENV=production in .env
 ## 5. Deploy Suggestions
 
 ### API → Render (or Railway)
-* **Render**: New → Web Service → connect GitHub repo → Root Directory `server` → Build `npm ci` → Start `npm start` → add all env vars from `server/.env.example` (`NODE_ENV=production`, `STORAGE_DRIVER=imagekit`). Set ImageKit keys and keep Cloudinary keys for old files. Health check: `/api/health`. Or use the included `render.yaml` blueprint.
+* **Render**: New → Web Service → connect GitHub repo → Root Directory `server` → Build `npm ci` → Start `npm start` → add all env vars from `server/.env.example` (`NODE_ENV=production`, `STORAGE_DRIVER=imagekit`). Set ImageKit keys. Health check: `/api/health`. Or use the included `render.yaml` blueprint.
 * **Railway**: New Project → Deploy from GitHub → set root to `server` → add variables → it runs `npm start`.
 * After deploy, run seed once: Render Shell → `npm run seed` (or run it from your PC with the production `MONGODB_URI`).
 * Free Render instances sleep after inactivity → the 5-minute cleanup cron only runs when awake. Downloads are still blocked after expiry, and cleanup runs on the next boot. For a print shop SaaS, a paid always-on instance (~$7/month) is recommended.
@@ -251,12 +249,12 @@ DEVIQUE_WEB_URL=http://localhost:5173 npm start               (Mac / Linux)
 
 ## 7. Testing
 
-### Automated API smoke test (no real MongoDB / Cloudinary / Razorpay needed)
+### Automated API smoke test (no real MongoDB / ImageKit / Razorpay needed)
 ```bash
 cd server
 npm run smoke
 ```
-Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks Cloudinary with in-memory storage and mocks Razorpay order creation. It checks 46 steps: seed, admin login, plans, coupons, payment settings, shop register, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, plan disable.
+Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks storage with an in-memory driver and mocks Razorpay order creation. It checks 46 steps: seed, admin login, plans, coupons, payment settings, shop register, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, plan disable.
 **v2 steps**: PUBLIC_WEB_URL reduced to origin, default print settings, shop rate card + UPI validation + UPI QR upload, server page count + price (client amount ignored), bad page range, UPI deep link + QR, customer UTR claim + screenshot → shop verify → today's earnings, duplicate UTR, `.txt` estimate / `.doc` price at shop / Pay At Shop, shopkeeper edit (price recalculated, other shop blocked), default print settings vs per-file override, per-size rate card, superadmin Add Shop (with plan + login), add / remove days (stops at now → expired), delete shop (confirm, files + jobs + login removed, payments anonymised), expiry cleanup removes payment screenshots.
 
 On ARM64 Linux (e.g. some cloud sandboxes) use `npm run smoke:arm` (MongoDB has no Debian ARM build, so it downloads the Ubuntu one).
@@ -280,7 +278,7 @@ Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 4
 ## 9. Common Problems
 | Problem | Fix |
 |---|---|
-| `Missing / invalid env vars` on start | Fill the server environment (`MONGODB_URI`, strong `JWT_SECRET`, ImageKit keys; production also needs Cloudinary keys for old files) |
+| `Missing / invalid env vars` on start | Fill the server environment (`MONGODB_URI`, strong `JWT_SECRET`, ImageKit keys) |
 | Website says Network Error | Check `VITE_API_URL` and that the site URL is in `CORS_ORIGINS` |
 | QR opens localhost on phone | Set `PUBLIC_WEB_URL` to your live site (or your PC's Wi-Fi IP in dev, e.g. `http://192.168.1.5:5173`) and restart the server |
 | QR link gives 404 / shows `/printify/s/...` | `PUBLIC_WEB_URL` must be only the origin. v2 strips any path automatically; the correct shop link is always `/s/<shop-slug>` |

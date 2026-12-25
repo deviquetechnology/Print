@@ -13,6 +13,8 @@ import { Toggle } from '../admin/ui';
 
 const emptyRates = () => Object.fromEntries(RATE_SIZES.map((s) => [s, Object.fromEntries(RATE_KEYS.map(([k]) => [k, 0]))]));
 
+const PM_DEFAULT = { upiApp: true, qr: true, shopQr: true, cash: true };
+
 function RateInput({ value, onChange }) {
   return (
     <div className="relative">
@@ -54,7 +56,7 @@ function PricingCard() {
   const save = async (patch = {}) => {
     setBusy(true);
     try {
-      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, paymentWhen: p.paymentWhen || 'upload', mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', ...patch };
+      const body = { showPrice: p.showPrice, acceptUpi: p.acceptUpi, paymentWhen: p.paymentWhen || 'upload', mode: p.mode, rates: p.rates, otherSizeExtra: Number(p.otherSizeExtra) || 0, upiId: p.upiId || '', upiPayeeName: p.upiPayeeName || '', showBill: p.showBill !== false, payMethods: { ...PM_DEFAULT, ...(p.payMethods || {}) }, ...patch };
       const d = await api('/shop/pricing', { method: 'PUT', auth: 'shop', body });
       setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } });
       toast.success('Pricing Saved');
@@ -144,6 +146,28 @@ function PricingCard() {
         </p>
       </div>
 
+      <div className="mt-5 rounded-2xl border border-slate-100 bg-slate-50/70 p-4">
+        <Toggle checked={p.showBill !== false} onChange={(v) => setP({ ...p, showBill: v })} label="Show Bill (Total ₹) To Customer" />
+        <p className="mt-1 pl-14 text-xs text-ink-mute">{p.showBill !== false ? 'Customer Sees Pages × Rate = Total And The Pay Options.' : 'Customer Sees Only The Token. You Collect Payment Your Own Way.'}</p>
+        {p.showBill !== false && (
+          <>
+            <p className="label mb-2 mt-4">How Can The Customer Pay?</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {[['upiApp', 'UPI App Button', 'Opens GPay / PhonePe / Paytm With Amount Filled'], ['qr', 'Payment QR', 'QR With Exact Amount + Download QR'], ['shopQr', 'My Shop QR Image', 'Your Uploaded QR (Customer Types Amount)'], ['cash', 'Pay At Counter', 'Cash / Your Own Scanner']].map(([k, l, h]) => {
+                const pm = { ...PM_DEFAULT, ...(p.payMethods || {}) };
+                return (
+                  <div key={k} className="space-y-1">
+                    <Toggle checked={pm[k]} onChange={(v) => setP({ ...p, payMethods: { ...pm, [k]: v } })} label={l} />
+                    <p className="pl-14 text-xs text-ink-mute">{h}</p>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-ink-mute">UPI App, QR And Shop QR Need "Accept Online Payment (UPI)" On And Your UPI ID Below.</p>
+          </>
+        )}
+      </div>
+
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
         <div><label className="label">Shop UPI ID</label><input className="input" placeholder="yourshop@okicici" value={p.upiId || ''} onChange={(e) => setP({ ...p, upiId: e.target.value.trim() })} /></div>
         <div><label className="label">Payee Name</label><input className="input" placeholder="Sharma Xerox" maxLength={60} value={p.upiPayeeName || ''} onChange={(e) => setP({ ...p, upiPayeeName: e.target.value })} /></div>
@@ -155,7 +179,7 @@ function PricingCard() {
             {p.upiQr?.url && <button type="button" className="btn-danger" onClick={removeQr}><Trash2 size={15} /> Remove</button>}
             <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { uploadQr(e.target.files?.[0]); e.target.value = ''; }} />
           </div>
-          <p className="mt-1.5 text-xs text-ink-mute">On Desktop, Customers See A QR Made From Your UPI ID And Amount, Plus This Image. Phones Get Direct UPI App Buttons.</p>
+          <p className="mt-1.5 text-xs text-ink-mute">Customers See The Options You Turned On Above. Phones Get Direct UPI App Buttons.</p>
         </div>
       </div>
       <div className="mt-5"><button type="button" className="btn-primary" disabled={busy} onClick={() => save()}>{busy ? 'Saving…' : 'Save Pricing'}</button></div>

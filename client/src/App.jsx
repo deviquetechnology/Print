@@ -23,6 +23,15 @@ const AdminPayments = lazy(() => import('./pages/admin/Payments'));
 const AdminSettings = lazy(() => import('./pages/admin/Settings'));
 const AdminPassword = lazy(() => import('./pages/admin/Password'));
 
+// Start downloading the current page's chunk right away (in parallel with React starting up)
+// instead of only after the first render asks for it.
+const firstPath = window.location.pathname.replace(/\/+$/, '') || '/';
+if (firstPath === '/') import('./pages/Landing');
+else if (firstPath.startsWith('/s/')) import('./pages/Upload');
+else if (firstPath === '/dashboard') { import('./layouts/ShopLayout'); import('./pages/shop/Dashboard'); }
+else if (firstPath.startsWith('/admin')) import('./layouts/AdminLayout');
+else if (firstPath === '/login') import('./pages/shop/Login');
+
 export default function App() {
   return (
     <Suspense fallback={<Spinner full />}>

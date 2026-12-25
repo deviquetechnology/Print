@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../lib/api';
+import { api, tokens } from '../lib/api';
 
 export default function PasswordForm({ auth }) {
   const [f, setF] = useState({ currentPassword: '', newPassword: '', confirm: '' });
@@ -10,7 +10,8 @@ export default function PasswordForm({ auth }) {
     if (f.newPassword !== f.confirm) return toast.error('New Passwords Do Not Match');
     setBusy(true);
     try {
-      await api('/auth/change-password', { method: 'POST', auth, body: { currentPassword: f.currentPassword, newPassword: f.newPassword } });
+      const d = await api('/auth/change-password', { method: 'POST', auth, body: { currentPassword: f.currentPassword, newPassword: f.newPassword } });
+      if (d?.token) tokens.set(auth, d.token); // old tokens on other devices stop working
       toast.success('Password Changed');
       setF({ currentPassword: '', newPassword: '', confirm: '' });
     } catch (err) {

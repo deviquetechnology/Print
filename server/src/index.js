@@ -1,13 +1,17 @@
 const { env, assertEnv } = require('./config/env');
 const { connectDB } = require('./config/db');
-const { createApp } = require('./app');
-const { startCleanupCron } = require('./services/cleanup');
+const mongoose = require('mongoose');
+const { createApp, shuttingDown } = require('./app');
+const { getRedis, closeRedis } = require('./config/redis');
+const { closePagePool } = require('./services/pagePool');
+const { startCleanupCron, stopCleanupCron } = require('./services/cleanup');
 const models = require('./models');
-const { initRealtime } = require('./services/realtime');
+const { initRealtime, closeRealtime } = require('./services/realtime');
 
 async function main() {
   assertEnv();
-  await connectDB(env.mongoUri);
+  await connectDB(env.mongoUri, { poolSize: env.mongoPoolSize });
+  getRedis(); // connects when REDIS_URL is set
   // TTL + unique + query indexes for every model (autoIndex alone is not reliable in production)
   await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
   console.log('[db] connected');
@@ -20,10 +24,19 @@ async function main() {
   initRealtime(server); // live notifications: new job -> shop, printed / done -> customer
   startCleanupCron();
 
-  const shutdown = (sig) => {
-    console.log(`[api] ${sig} received, shutting down`);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(1), 10000).unref();
+  // Graceful shutdown (deploy / scale down): stop new work, finish in-flight uploads, close pools
+  let closing = false;
+  const shutdown = async (sig) => {
+    if (closing) return;
+    closing = true;
+    shuttingDown.value = true; // /api/health/ready -> 503, LB stops routing here
+    console.log(`[api] ${sig} received, draining`);
+    setTimeout(() => process.exit(1), 25000).unref();
+    stopCleanupCron();
+    await closeRealtime().catch(() => {});
+    await new Promise((r) => server.close(() => r()));
+    await Promise.allSettled([mongoose.connection.close(), closeRedis(), closePagePool()]);
+    process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

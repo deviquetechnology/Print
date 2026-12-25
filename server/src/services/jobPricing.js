@@ -50,7 +50,7 @@ function readZipEntry(buf, wanted) {
       const start = localOff + 30 + lNameLen + lExtraLen;
       const data = buf.subarray(start, start + compSize);
       if (method === 0) return data.toString('utf8');
-      if (method === 8) return zlib.inflateRawSync(data).toString('utf8');
+      if (method === 8) return zlib.inflateRawSync(data, { maxOutputLength: 2 * 1024 * 1024 }).toString('utf8'); // zip-bomb guard
       return null;
     }
     p += 46 + nameLen + extraLen + commentLen;
@@ -154,7 +154,17 @@ function publicPricing(shop) {
   const p = shop.pricing || {};
   const configured = pricingConfigured(p);
   const upiReady = !!(p.acceptUpi && p.upiId);
-  const out = { showPrice: !!(p.showPrice && configured), acceptUpi: !!(upiReady && configured), paymentWhen: p.paymentWhen === 'after_print' ? 'after_print' : 'upload' };
+  const pm = p.payMethods || {};
+  const on = (v) => v !== false; // missing = on (old shops)
+  const out = {
+    showPrice: !!(p.showPrice && configured),
+    acceptUpi: !!(upiReady && configured),
+    paymentWhen: p.paymentWhen === 'after_print' ? 'after_print' : 'upload',
+    showBill: on(p.showBill),
+    payMethods: { upiApp: on(pm.upiApp), qr: on(pm.qr), shopQr: on(pm.shopQr), cash: on(pm.cash) },
+  };
+  // shop turned every online method off -> treat as cash only
+  if (!out.payMethods.upiApp && !out.payMethods.qr && !out.payMethods.shopQr) out.acceptUpi = false;
   if (out.showPrice) {
     out.mode = p.mode || 'simple';
     out.otherSizeExtra = Number(p.otherSizeExtra) || 0;

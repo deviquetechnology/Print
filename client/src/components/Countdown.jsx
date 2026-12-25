@@ -1,12 +1,25 @@
 import { useEffect, useState } from 'react';
 import { Timer } from 'lucide-react';
 
+// One shared timer per interval for every countdown on the page (instead of one timer per job card)
+const tickers = new Map();
+function subscribe(interval, fn) {
+  let t = tickers.get(interval);
+  if (!t) {
+    t = { subs: new Set(), id: null };
+    t.id = setInterval(() => { const n = Date.now(); t.subs.forEach((f) => f(n)); }, interval);
+    tickers.set(interval, t);
+  }
+  t.subs.add(fn);
+  return () => {
+    t.subs.delete(fn);
+    if (!t.subs.size) { clearInterval(t.id); tickers.delete(interval); }
+  };
+}
+
 export function useNow(interval = 1000) {
   const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), interval);
-    return () => clearInterval(t);
-  }, [interval]);
+  useEffect(() => subscribe(interval, setNow), [interval]);
   return now;
 }
 

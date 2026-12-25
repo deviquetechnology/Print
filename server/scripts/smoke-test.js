@@ -1,8 +1,8 @@
 /**
- * End-to-end API smoke test (no real MongoDB / Cloudinary / Razorpay needed).
+ * End-to-end API smoke test (no real MongoDB / ImageKit / Razorpay needed).
  *   npm run smoke
  * - MongoDB: mongodb-memory-server (in-memory)
- * - Cloudinary: mocked with the in-memory storage driver
+ * - Storage: mocked with the in-memory storage driver
  * - Razorpay: orders.create mocked, signatures computed with a test secret
  */
 process.env.NODE_ENV = 'test';
@@ -78,6 +78,13 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
   let admin; let shopToken; let plan; let shop; let jobA;
   try {
     console.log('Running API smoke test:');
+    await step('legacy Cloudinary file is rejected with a re-upload message', async () => {
+      await assert.rejects(
+        storage.download({ storageProvider: 'cloudinary' }),
+        (e) => e.status === 410 && e.message.includes('upload it again')
+      );
+    });
+
     await step('seed creates superadmin + sample plan (and is re-runnable)', async () => {
       await seed({ uri: mongo.getUri(), log: () => {} });
       await seed({ uri: mongo.getUri(), log: () => {} });
@@ -385,7 +392,11 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
     await step('superadmin changes password; old password stops working', async () => {
       expect(await call('POST', '/auth/change-password', { token: admin, body: { currentPassword: 'wrong', newPassword: 'NewPass@456' } }), 400);
-      expect(await call('POST', '/auth/change-password', { token: admin, body: { currentPassword: 'ChangeMe@123', newPassword: 'NewPass@456' } }), 200);
+      const oldToken = admin;
+      const cp = expect(await call('POST', '/auth/change-password', { token: admin, body: { currentPassword: 'ChangeMe@123', newPassword: 'NewPass@456' } }), 200);
+      assert.ok(cp.token, 'new token returned');
+      expect(await call('GET', '/auth/me', { token: oldToken }), 401); // stolen/old tokens die on password change
+      admin = cp.token;
       expect(await call('POST', '/auth/login', { body: { email: 'info@deviquetechnology.in', password: 'ChangeMe@123' } }), 401);
       expect(await call('POST', '/auth/login', { body: { email: 'info@deviquetechnology.in', password: 'NewPass@456' } }), 200);
     });
@@ -418,7 +429,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.deepEqual(d.printDefaults, { fontSize: 12, lineHeight: 1.5, margin: 'normal', scale: 'fit', customScale: 100, orientation: 'auto' });
       assert.equal(d.pricing.configured, false);
       const pub = expect(await call('GET', `/public/shops/${shop.slug}`), 200);
-      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false, paymentWhen: 'upload' });
+      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false, paymentWhen: 'upload', showBill: true, payMethods: { upiApp: true, qr: true, shopQr: true, cash: true } });
     });
 
     await step('shop rate card + show price + UPI (validation: UPI needs id and rates) + UPI QR upload', async () => {

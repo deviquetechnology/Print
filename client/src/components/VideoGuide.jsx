@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import { PlayCircle, Smartphone, Store, Clock3, Clapperboard } from 'lucide-react';
 import { VIDEOS } from '../lib/videos';
 
@@ -59,12 +58,10 @@ export default function VideoGuide() {
           </button>
         ))}
       </div>
-      <AnimatePresence mode="wait">
-        <motion.div key={tab} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.25 }}
-          className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {list.map((v) => <VideoCard key={v.title} v={v} />)}
-        </motion.div>
-      </AnimatePresence>
+      {/* key={tab} restarts the light CSS fade-up on every tab switch (no animation library needed) */}
+      <div key={tab} className="anim-up mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3" style={{ animationDuration: '.3s' }}>
+        {list.map((v) => <VideoCard key={v.title} v={v} />)}
+      </div>
     </div>
   );
 }

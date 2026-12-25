@@ -13,11 +13,13 @@ const { Shop, Plan, Job, Counter, Setting, UploadLock } = require('../models');
 const storage = require('../services/storage');
 const { env } = require('../config/env');
 const { emitToShop } = require('../services/realtime');
+const push = require('../services/push');
 
 const router = express.Router();
 
 router.get('/plans', asyncHandler(async (_req, res) => {
   const plans = await Plan.find({ active: true }).sort({ sortOrder: 1, priceInr: 1 }).lean();
+  res.set('Cache-Control', 'public, max-age=300, stale-while-revalidate=600'); // landing page pricing
   res.json({ plans });
 }));
 
@@ -34,6 +36,8 @@ async function findShop(slug) {
 
 router.get('/shops/:slug', asyncHandler(async (req, res) => {
   const shop = await findShop(req.params.slug);
+  // short browser cache + ETag (304 on repeat visits); the server re-prices every upload anyway
+  res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
   res.json({
     shop: { name: shop.name, slug: shop.slug, city: shop.city, address: shop.address, phone: shop.phone },
     active: shop.isAcceptingJobs(),
@@ -50,21 +54,8 @@ const shopMustBeActive = asyncHandler(async (req, _res, next) => {
   next();
 });
 
-// PDF page counting loads the file in RAM: at most 2 at a time on a small instance
-let countActive = 0;
-const countQueue = [];
-async function countPagesLimited(f) {
-  if (countActive >= 2) await new Promise((r) => countQueue.push(r));
-  countActive += 1;
-  try {
-    const buf = f.buffer || (await fs.promises.readFile(f.path));
-    return await P.countPages(buf, f.mimetype, f.originalname);
-  } finally {
-    countActive -= 1;
-    const nxt = countQueue.shift();
-    if (nxt) nxt();
-  }
-}
+// PDF page counting runs in worker threads with a timeout (services/pagePool.js)
+const { countPagesPooled: countPagesLimited } = require('../services/pagePool');
 
 async function jobCreatedView(shop, job, accessKey) {
   return {
@@ -83,7 +74,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Idempotency-Key header: the same key (double click, retry after timeout) returns the SAME job.
- * Runs BEFORE multer, so a duplicate never uploads files to Cloudinary a second time.
+ * Runs BEFORE multer, so a duplicate never uploads files to storage a second time.
  */
 const idempotency = asyncHandler(async (req, res, next) => {
   const key = req.get('Idempotency-Key');
@@ -223,6 +214,11 @@ router.post(
     emitToShop(req.shop._id, 'job:new', {
       jobId: String(job._id), token: job.token, files: job.files.length, customerName: job.customerName || '', amount: job.amount ?? null, createdAt: job.createdAt,
     });
+    push.pushToShop(req.shop._id, {
+      title: `New Print Job #${job.token}`,
+      body: `${job.files.length} File${job.files.length > 1 ? 's' : ''}${job.customerName ? ` · ${job.customerName}` : ''}`,
+      url: '/dashboard', tag: `new-${job._id}`, sound: true,
+    });
 
     res.status(201).json(await jobCreatedView(req.shop, job, accessKey));
   })
@@ -233,15 +229,22 @@ async function customerPriceView(shop, job, { withQr = false } = {}) {
   const pub = P.publicPricing(shop);
   const pay = job.payment?.status || 'none';
   // Shop chose "Show Payment After Print": hide price + Pay until the job is printed / done
+  // Shop chose "Do Not Show Bill To Customer": no amount, no Pay box
+  if (!pub.showBill) {
+    return { showPrice: false, amount: null, pricePartial: false, breakdown: [], paymentWhen: pub.paymentWhen, showBill: false, payMethods: pub.payMethods, payment: { status: pay, utr: null, online: false, hidden: true } };
+  }
   const waitForPrint = pub.paymentWhen === 'after_print' && !['printed', 'done'].includes(job.status) && !['claimed', 'verified'].includes(pay);
   if (waitForPrint) {
     return { showPrice: false, amount: null, pricePartial: false, breakdown: [], paymentWhen: pub.paymentWhen, payment: { status: pay, utr: null, online: false, afterPrint: true } };
   }
   const manual = !!job.amountManual;
   const out = {
-    showPrice: pub.showPrice || (manual && job.amount > 0),
+    // after print the bill is always shown (that is the point of "pay after print")
+    showPrice: pub.showPrice || (manual && job.amount > 0) || (pub.paymentWhen === 'after_print' && job.amount > 0),
     paymentWhen: pub.paymentWhen,
-    amount: pub.showPrice || pub.acceptUpi || manual ? job.amount : null,
+    showBill: true,
+    payMethods: pub.payMethods,
+    amount: pub.showPrice || pub.acceptUpi || manual || pub.paymentWhen === 'after_print' ? job.amount : null,
     pricePartial: pub.showPrice && !manual ? job.pricePartial : false,
     breakdown: pub.showPrice && !manual ? job.files.map((f) => ({ name: f.originalName, pages: f.pages, pagesEstimated: f.pagesEstimated, copies: f.options.copies, price: f.price })) : [],
     payment: { status: job.payment?.status || 'none', utr: job.payment?.utr || null, online: false },
@@ -251,8 +254,8 @@ async function customerPriceView(shop, job, { withQr = false } = {}) {
     const params = P.upiParams(shop, job);
     const link = P.upiLink(params);
     out.payment.online = true;
-    out.payment.upi = { ...params, link, shopQrUrl: shop.pricing?.upiQr?.url || null };
-    if (withQr) out.payment.upi.qrDataUrl = await QRCode.toDataURL(link, { margin: 1, width: 360, color: { dark: '#0B3D91', light: '#FFFFFF' } });
+    out.payment.upi = { ...params, link, shopQrUrl: pub.payMethods.shopQr ? (shop.pricing?.upiQr?.url || null) : null };
+    if (withQr && pub.payMethods.qr) out.payment.upi.qrDataUrl = await QRCode.toDataURL(link, { margin: 1, width: 360, color: { dark: '#0B3D91', light: '#FFFFFF' } });
   }
   return out;
 }
@@ -282,6 +285,7 @@ router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot')
   if (!(job.amount > 0)) throw new HttpError(400, 'Nothing To Pay For This Order', 'NO_AMOUNT');
   if (job.payment?.status === 'verified') throw new HttpError(409, 'Payment Already Verified By Shop', 'ALREADY_VERIFIED');
   if (req.body.method === 'shop') {
+    if (P.publicPricing(job.shop).payMethods.cash === false) throw new HttpError(400, 'This Shop Takes Online Payment Only', 'CASH_OFF');
     job.payment.status = 'at_shop';
   } else {
     const view = await customerPriceView(job.shop, job);
@@ -305,16 +309,31 @@ router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot')
   }
   await job.save();
   emitToShop(job.shop._id, 'job:updated', { jobId: String(job._id), token: job.token, what: 'payment', payment: job.payment.status, amount: job.amount, utr: job.payment.utr || null });
+  push.pushToShop(job.shop._id, {
+    title: job.payment.status === 'claimed' ? `Token #${job.token}: Customer Paid ₹${job.amount}` : `Token #${job.token}: Will Pay At Counter`,
+    body: job.payment.status === 'claimed' ? `UTR ${job.payment.utr}. Please Verify.` : 'Collect At The Counter.',
+    url: '/dashboard', tag: `pay-${job._id}`,
+  });
   res.json({ ok: true, payment: { status: job.payment.status, utr: job.payment.utr || null } });
+}));
+
+// Web Push public key (customer + shop pages subscribe with it)
+router.get('/push-key', (_req, res) => res.json({ enabled: push.enabled(), publicKey: push.publicKey() }));
+
+// Customer: "Notify Me When Printed" (works with the phone locked). Needs the order access key.
+router.post('/jobs/:id/push', uploadLimiter, asyncHandler(async (req, res) => {
+  const job = await findCustomerJob(req.params.id, req.body?.key);
+  const ok = await push.save({ subscription: req.body?.subscription, job: job._id, days: 2 });
+  res.json({ ok });
 }));
 
 // Dev only: serves public files (UPI QR) when STORAGE_DRIVER=local
 router.get('/media/:id', asyncHandler(async (req, res) => {
-  if (storage.driverName() !== 'local') throw new HttpError(404, 'Not Found');
+  if (!['local', 'memory'].includes(storage.driverName())) throw new HttpError(404, 'Not Found');
   const id = req.params.id;
   const s = await Setting.getPayment();
   if (s.upiQr?.publicId !== id && !(await Shop.exists({ 'pricing.upiQr.publicId': id }))) throw new HttpError(404, 'Not Found');
-  const stream = await storage.download({ publicId: id });
+  const stream = await storage.download({ publicId: id, storageProvider: storage.driverName() });
   res.type(id.split('.').pop());
   stream.pipe(res);
 }));

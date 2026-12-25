@@ -37,3 +37,26 @@
   .print-area { position: absolute; inset: 0; margin: 0; box-shadow: none !important; border: none !important; }
   @page { size: A4; margin: 0; }
 }
+
+/* ---------- Light, GPU-friendly motion (transform + opacity only) ---------- */
+@keyframes dp-fade-up { from { opacity: 0; transform: translate3d(0, 16px, 0); } to { opacity: 1; transform: none; } }
+@keyframes dp-fade-left { from { opacity: 0; transform: translate3d(20px, 0, 0); } to { opacity: 1; transform: none; } }
+@keyframes dp-float { 0%, 100% { transform: translate3d(0, 0, 0); } 50% { transform: translate3d(0, -10px, 0); } }
+@keyframes dp-spin { to { transform: rotate(360deg); } }
+.anim-up { animation: dp-fade-up .55s cubic-bezier(.2,.7,.2,1) both; }
+.anim-left { animation: dp-fade-left .6s cubic-bezier(.2,.7,.2,1) both; }
+.anim-float { animation: dp-float 6s ease-in-out infinite; will-change: transform; }
+.anim-spin-slow { animation: dp-spin 40s linear infinite; }
+
+/* Scroll reveal: content is visible by default; JS only "arms" elements that start below the fold,
+   and every armed element is revealed by IntersectionObserver, so nothing can stay blank. */
+.reveal-armed { opacity: 0; transform: translate3d(0, 28px, 0); }
+.reveal-armed.is-in { opacity: 1; transform: none; transition: opacity .65s cubic-bezier(.2,.7,.2,1), transform .65s cubic-bezier(.2,.7,.2,1); }
+.step-line { transition: transform 1.2s cubic-bezier(.2,.7,.2,1); }
+.step-line.is-in { transform: scaleX(1); }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-up, .anim-left, .anim-float, .anim-spin-slow { animation: none !important; }
+  .reveal-armed { opacity: 1 !important; transform: none !important; }
+  .step-line { transform: scaleX(1) !important; transition: none !important; }
+}

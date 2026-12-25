@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, MonitorCheck, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X } from 'lucide-react';
+import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, MonitorCheck, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X, IdCard, SlidersHorizontal, UserSquare, ShieldCheck, RotateCw } from 'lucide-react';
 import { api, downloadBlob } from '../../lib/api';
-import { connectSocket, askNotifyPermission } from '../../lib/socket';
+import { take } from '../../lib/prefetch';
+import { enablePush, showLocal, isIos, isStandalone } from '../../lib/push';
 import { bytes, fileKind, inr, timeAgo } from '../../lib/format';
-import { buildPrintable, desktop, endPrintSession, fetchJobFile, printJobFile, waitForPrintEnd } from '../../lib/print';
+import { buildPrintable, desktop, endPrintSession, fetchJobFile, printInIframe, printJobFile, waitForPrintEnd } from '../../lib/print';
+import PdfStudio from '../../components/PdfStudio';
+import { buildPassportSheet, isImageFile, isPdfFile } from '../../lib/pdfEngine';
+import { buildIdCardPdf, idCardFiles, looksLikeIdCard, pdfIsFullPage } from '../../lib/idcard';
 import { PRINT_DEFAULTS, printSummary } from '../../lib/printFormat';
 import { PAYMENT_LABELS } from '../../lib/pricing';
 import PrintSettingsFields from '../../components/PrintSettingsFields';
@@ -19,6 +23,32 @@ import Spinner from '../../components/Spinner';
 const TABS = [['active', 'Active'], ['done', 'Done'], ['expired', 'Expired'], ['all', 'All']];
 const POLL_MS = 5000; // fallback when the live connection is down
 const POLL_LIVE_MS = 30000; // safety refresh while live (Socket.IO) works
+const PAGE_SIZE = 40; // jobs per page; "Show More" loads the next page
+const EVENT_DEBOUNCE_MS = 350; // a burst of socket events -> one refresh
+
+/** Keeps the old object for every job that did not change, so memoised cards skip re-rendering. */
+function mergeJobs(prev, next) {
+  if (!prev) return next;
+  const old = new Map(prev.map((j) => [j._id, j]));
+  let same = prev.length === next.length;
+  const out = next.map((j, i) => {
+    const o = old.get(j._id);
+    if (o && o.updatedAt === j.updatedAt && o.status === j.status && o.downloadable === j.downloadable && JSON.stringify(o) === JSON.stringify(j)) {
+      if (prev[i] !== o) same = false;
+      return o;
+    }
+    same = false;
+    return j;
+  });
+  return same ? prev : out;
+}
+
+function cachedQr(shopId) {
+  try {
+    const c = JSON.parse(sessionStorage.getItem('dp_shop_qr') || 'null');
+    return c && c.shopId === shopId ? c.qr : null;
+  } catch { return null; }
+}
 
 function beep() {
   try {
@@ -36,7 +66,7 @@ function notifyNewJob(job) {
   const title = `New Print Job #${job.token}`;
   const body = `${job.files.length} File${job.files.length > 1 ? 's' : ''}${job.customerName ? ` · ${job.customerName}` : ''}`;
   if (desktop) desktop.notify({ title, body });
-  else if ('Notification' in window && Notification.permission === 'granted') new Notification(title, { body, icon: '/favicon.svg' });
+  else showLocal(title, body, { tag: `new-${job._id}`, url: '/dashboard' }); // same tag as Web Push -> no double alert
 }
 
 const optText = (o) => [
@@ -118,6 +148,8 @@ function Preview({ job, file, onClose, onPrint, onEdit }) {
 /** Shown while the browser print dialog is open, so there is always a way back */
 function PrintOverlay() {
   const [s, setS] = useState(null);
+  // always closes, even if the print session already ended or never started properly
+  const close = (reason) => { endPrintSession(reason); setS(null); window.focus(); };
   useEffect(() => {
     const h = (e) => {
       const d = e.detail || {};
@@ -130,11 +162,24 @@ function PrintOverlay() {
         if (el) { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); el.focus({ preventScroll: true }); }
       }
     };
-    const k = (e) => { if (e.key === 'Escape') endPrintSession('back'); };
+    const k = (e) => { if (e.key === 'Escape') close('back'); };
     window.addEventListener('dp:print', h);
     window.addEventListener('keydown', k);
     return () => { window.removeEventListener('dp:print', h); window.removeEventListener('keydown', k); endPrintSession('unmount'); };
   }, []);
+  // Chrome / Edge often do not fire "afterprint" for a PDF printed from a hidden frame, and the frame keeps
+  // the focus, so the overlay used to stay stuck. When the dashboard gets focus / the mouse back after the
+  // print window closed, end the session ourselves.
+  useEffect(() => {
+    if (!s) return undefined;
+    const opened = Date.now();
+    const back = () => { if (Date.now() - opened > 1200) close('afterprint'); };
+    const t = setTimeout(() => {
+      window.addEventListener('focus', back);
+      document.addEventListener('pointermove', back, { once: true });
+    }, 1200);
+    return () => { clearTimeout(t); window.removeEventListener('focus', back); document.removeEventListener('pointermove', back); };
+  }, [s]);
   if (!s) return null;
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center bg-ink/40 p-4 backdrop-blur-sm">
@@ -144,8 +189,8 @@ function PrintOverlay() {
         <p className="mt-1 truncate text-sm text-ink-soft">{s.title}</p>
         <p className="mt-2 text-xs text-ink-mute">Finish Or Cancel The Print Window, Then Come Back Here.</p>
         <div className="mt-5 grid gap-2">
-          {s.step && s.step.index < s.step.total && <button type="button" className="btn-primary" onClick={() => endPrintSession('next')}>Next File</button>}
-          <button type="button" className={s.step && s.step.index < s.step.total ? 'btn-outline' : 'btn-primary'} onClick={() => endPrintSession('back')}><ArrowLeft size={16} /> Back To Jobs</button>
+          {s.step && s.step.index < s.step.total && <button type="button" className="btn-primary" onClick={() => close('next')}>Next File</button>}
+          <button type="button" className={s.step && s.step.index < s.step.total ? 'btn-outline' : 'btn-primary'} onClick={() => close('back')}><ArrowLeft size={16} /> Back To Jobs</button>
         </div>
       </div>
     </div>
@@ -237,7 +282,7 @@ function ScreenshotModal({ job, onClose }) {
   );
 }
 
-function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [], onFilePrinted, onPrintProgressClear }) {
+const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [], onFilePrinted, onPrintProgressClear }) {
   const [busy, setBusy] = useState('');
   const act = async (key, fn) => {
     setBusy(key);
@@ -272,6 +317,38 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
       if (r.silent) onFilePrinted(job, f);
     }
   });
+  const [idOpen, setIdOpen] = useState(false);
+  const [studioFile, setStudioFile] = useState(null);
+  const [passportFile, setPassportFile] = useState(null);
+  const getStudioBlob = useCallback(() => fetchJobFile(job._id, studioFile._id), [job._id, studioFile]);
+  /** print or download a PDF made in the studio / passport / ID card tools */
+  const outputPdf = async (blob, action, name, doneFiles) => {
+    if (action === 'download') {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      return;
+    }
+    await printInIframe({ type: 'pdf', blob }, { jobId: job._id, title: `Token #${job.token} · ${name}` });
+    const reason = await waitForPrintEnd(job._id);
+    if (reason === 'afterprint') doneFiles.forEach((f) => onFilePrinted(job, f));
+  };
+  const idJob = looksLikeIdCard(job);
+  const printIdCard = (opts) => act('idcard', async () => {
+    setIdOpen(false);
+    const files = idCardFiles(job);
+    const sources = await Promise.all(files.map(async (file) => ({ file, blob: await fetchJobFile(job._id, file._id) })));
+    const blob = await buildIdCardPdf(sources, opts);
+    if (opts.download) {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = `Token-${job.token}-ID-Card.pdf`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      return;
+    }
+    await printInIframe({ type: 'pdf', blob }, { jobId: job._id, title: `Token #${job.token} · ID Card (Front + Back)` });
+    const reason = await waitForPrintEnd(job._id);
+    if (reason === 'afterprint') files.forEach((f) => onFilePrinted(job, f));
+  });
   const setStatus = (status) => act(status, async () => {
     await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status } });
     onChanged();
@@ -286,6 +363,11 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
     await api(`/shop/jobs/${job._id}/status`, { method: 'PATCH', auth: 'shop', body: { status: 'done' } });
     onPrintProgressClear(job._id);
     toast.success(`Token #${job.token}: Print Completed Successfully`);
+    // ID documents should not stay on the shop system
+    if (idJob && window.confirm(`Token #${job.token} Has ID Documents (Aadhaar / PAN). Delete The Customer's Files Now For Privacy?`)) {
+      await api(`/shop/jobs/${job._id}`, { method: 'DELETE', auth: 'shop' });
+      toast.success('Customer Files Deleted');
+    }
     onChanged();
   });
   const del = () => {
@@ -314,7 +396,25 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
   });
 
   return (
-    <motion.div layout initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
+    <>
+    <IdCardModal open={idOpen} job={job} onClose={() => setIdOpen(false)} onPrint={printIdCard} />
+    {studioFile && (
+      <PdfStudio job={job} file={studioFile} getBlob={getStudioBlob} paper={studioFile.options?.paperSize || 'A4'}
+        onClose={() => setStudioFile(null)}
+        onOutput={async (blob, action) => {
+          const f = studioFile;
+          if (action === 'print') setStudioFile(null);
+          await outputPdf(blob, action, `Token-${job.token}-${f.originalName.replace(/\.[^.]+$/, '')}-edited.pdf`, [f]);
+        }} />
+    )}
+    <PassportModal file={passportFile} job={job} onClose={() => setPassportFile(null)}
+      onMake={(opts) => act('passport', async () => {
+        const f = passportFile;
+        setPassportFile(null);
+        const blob = await buildPassportSheet(await fetchJobFile(job._id, f._id), opts);
+        await outputPdf(blob, opts.download ? 'download' : 'print', `Token-${job.token}-Passport-Photos.pdf`, [f]);
+      })} />
+    <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
       id={`job-${job._id}`} tabIndex={-1}
       className={`card overflow-hidden outline-none focus:ring-4 focus:ring-brand-200 ${job.status === 'pending' && live ? 'ring-2 ring-amber-200' : ''}`}>
       <div className="flex flex-wrap items-start gap-4 p-5">
@@ -326,6 +426,7 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
             <h3 className="font-bold">{job.customerName || 'Walk-In Customer'}</h3>
             <StatusBadge status={job.status} />
             {live ? <Countdown to={job.expiresAt} /> : null}
+            {live && idJob && <span className="chip bg-emerald-50 text-emerald-700" title="Files Delete Themselves When The Timer Ends. Mark Done To Delete Now."><ShieldCheck size={12} /> ID Data · Auto Delete</span>}
           </div>
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-soft">
             <span>{timeAgo(job.createdAt)}</span>
@@ -365,6 +466,11 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
         {live && (
           <div className="flex w-full flex-wrap gap-2 sm:w-auto">
             <button type="button" className="btn-primary flex-1 sm:flex-none" onClick={printAll} disabled={!!busy}><Printer size={16} /> {busy === 'printall' ? 'Printing…' : 'Print All'}</button>
+            {idCardFiles(job).length > 0 && (
+              <button type="button" className={`${looksLikeIdCard(job) ? 'btn-soft ring-2 ring-brand-200' : 'btn-outline'} flex-1 sm:flex-none`} onClick={() => setIdOpen(true)} disabled={!!busy} title="Aadhaar / PAN / Any Card: Front + Back On One Page">
+                <IdCard size={16} /> {busy === 'idcard' ? 'Making…' : 'ID Card 1 Page'}
+              </button>
+            )}
             {job.status !== 'done' && <button type="button" className="btn-soft flex-1 sm:flex-none" onClick={printComplete ? finishJob : () => setStatus('printed')} disabled={!!busy}><CheckCheck size={16} /> {printComplete ? 'Print Complete · Mark Done' : 'Mark Printed'}</button>}
             {!printComplete && printedFiles.length > 0 && <p className="w-full self-center text-xs text-ink-mute">Printed {printedFiles.length} of {job.files.length} files</p>}
           </div>
@@ -386,6 +492,8 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
             {live ? (
               <div className="flex gap-1">
                 <button type="button" title="Edit Print Options" className="btn-outline btn-sm" onClick={() => onEdit(job, f)}><Pencil size={14} /> Edit</button>
+                {(isPdfFile(f) || isImageFile(f)) && <button type="button" title="Edit Pages: Rotate, Remove, Range, Mask Aadhaar, B/W, Password PDF" className="btn-soft btn-sm" onClick={() => setStudioFile(f)}><SlidersHorizontal size={14} /> Edit & Print</button>}
+                {isImageFile(f) && <button type="button" title="Passport Photo Sheet (8 / 16 / 24)" className="btn-outline btn-sm" onClick={() => setPassportFile(f)}><UserSquare size={14} /></button>}
                 <button type="button" title="Preview" className="btn-outline btn-sm" onClick={() => onPreview(job, f)}><Eye size={14} /></button>
                 <button type="button" title="Print" className="btn-outline btn-sm" onClick={() => doPrint(f)} disabled={!!busy}><Printer size={14} /></button>
                 <button type="button" title="Download" className="btn-outline btn-sm" onClick={() => act(`dl-${f._id}`, () => downloadBlob(`/shop/jobs/${job._id}/files/${f._id}?download=1`, 'shop', f.originalName))}><Download size={14} /></button>
@@ -399,6 +507,49 @@ function JobCard({ job, onChanged, onPreview, onEdit, onShot, printedFiles = [],
         <button type="button" className="btn-sm btn-danger" onClick={del} disabled={!!busy}><Trash2 size={13} /> Delete</button>
       </div>
     </motion.div>
+    </>
+  );
+});
+
+/** Aadhaar / PAN / any card: front + back on one sheet */
+function IdCardModal({ open, job, onClose, onPrint }) {
+  const [mode, setMode] = useState('card');
+  const [copies, setCopies] = useState(1);
+  // a PDF is often a full A4 scan -> half page reads better; photos -> real card size
+  useEffect(() => { if (open) setMode(pdfIsFullPage(job) ? 'half' : 'card'); }, [open, job]);
+  const files = open ? idCardFiles(job) : [];
+  const pdfPages = files.reduce((n, f) => n + (/pdf/i.test(f.mimeType || f.originalName) ? Math.min(2, f.pages || 2) : 1), 0);
+  const Opt = ({ v, title, sub }) => (
+    <button type="button" onClick={() => setMode(v)}
+      className={`rounded-xl border p-3 text-left transition ${mode === v ? 'border-brand-500 bg-brand-50 ring-2 ring-brand-200' : 'border-slate-200 hover:bg-slate-50'}`}>
+      <p className="text-sm font-semibold">{title}</p><p className="mt-0.5 text-xs text-ink-mute">{sub}</p>
+    </button>
+  );
+  return (
+    <Modal open={open} onClose={onClose} title={`ID Card Print · Token #${job.token}`}>
+      <div className="space-y-4">
+        <p className="text-sm text-ink-soft">Front + Back On One A4 Page. Uses {Math.min(2, pdfPages)} Side{pdfPages > 1 ? 's' : ''} From: {files.map((f) => f.originalName).join(', ')}</p>
+        {pdfPages < 2 && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">Only One Side Found. Ask The Customer For The Back Side Too, Or Print Just The Front.</p>}
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Opt v="card" title="Card Size (Cut & Laminate)" sub="Real 86 × 54 mm, Cut Lines Added" />
+          <Opt v="half" title="Half Page Each" sub="Bigger, Clearer Copy For Forms / Office Use" />
+        </div>
+        {mode === 'card' && pdfIsFullPage(job) && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">This Is A PDF. If Each Page Is A Full A4 Scan, The Card Will Come Out Small In Card Size. Use Half Page, Or Card Size Only If The PDF Pages Are Already Cropped To The Card.</p>}
+        {mode === 'card' && (
+          <div>
+            <label className="label">Sets On One Sheet (Saves Paper)</label>
+            <select className="input" value={copies} onChange={(e) => setCopies(Number(e.target.value))}>
+              <option value={1}>1 Set</option><option value={2}>2 Sets</option><option value={4}>4 Sets</option>
+            </select>
+          </div>
+        )}
+        <p className="text-xs text-ink-mute">Tip: In The Print Window Keep Scale At 100% / Actual Size So The Card Comes Out In The Real Size.</p>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className="btn-outline" onClick={() => onPrint({ mode, copiesPerSheet: copies, download: true })}><Download size={16} /> Download PDF</button>
+          <button type="button" className="btn-primary" onClick={() => onPrint({ mode, copiesPerSheet: copies })}><Printer size={16} /> Print</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -407,7 +558,9 @@ export default function Dashboard() {
   const [tab, setTab] = useState('active');
   const [jobs, setJobs] = useState(null);
   const [stats, setStats] = useState({ today: 0, pending: 0, earningsToday: 0, dueToday: 0, pricingOn: false });
-  const [qr, setQr] = useState(null);
+  const [qr, setQr] = useState(() => cachedQr(shop?.id));
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
   const [preview, setPreview] = useState({ job: null, file: null });
   const [edit, setEdit] = useState({ job: null, file: null });
   const [shot, setShot] = useState(null);
@@ -416,13 +569,26 @@ export default function Dashboard() {
   const [printProgress, setPrintProgress] = useState({});
   const seen = useRef(null);
 
-  const load = useCallback(async () => {
+  // One request at a time: calls made while a load is running are merged into one follow-up load.
+  const inFlight = useRef(null);
+  const again = useRef(false);
+  const lastLoad = useRef(0);
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const fetchAll = useCallback(async () => {
     try {
-      const [d, s] = await Promise.all([api(`/shop/jobs?view=${tab}`, { auth: 'shop' }), api('/shop/stats', { auth: 'shop' })]);
-      setJobs(d.jobs);
-      setStats(s);
-      // new-job detection works on the "active" queue regardless of tab
-      const active = tab === 'active' ? d.jobs : (await api('/shop/jobs?view=active', { auth: 'shop' })).jobs;
+      const [d, s, a] = await Promise.all([
+        take(`/shop/jobs?view=${tab}&limit=${limit + 1}`, 'shop'),
+        take('/shop/stats', 'shop'),
+        // new-job detection works on the "active" queue regardless of tab
+        tab === 'active' ? null : api(`/shop/jobs?view=active&limit=${PAGE_SIZE}`, { auth: 'shop' }),
+      ]);
+      if (tabRef.current !== tab) return; // tab changed meanwhile: the follow-up load shows the right list
+      setHasMore(d.jobs.length > limit);
+      const page = d.jobs.slice(0, limit);
+      setJobs((prev) => mergeJobs(prev, page));
+      setStats((prev) => (JSON.stringify(prev) === JSON.stringify(s) ? prev : s));
+      const active = tab === 'active' ? page : a.jobs;
       if (seen.current) {
         const fresh = active.filter((j) => !seen.current.has(j._id));
         if (fresh.length) {
@@ -436,41 +602,86 @@ export default function Dashboard() {
       if (e.code === 'SUBSCRIPTION_EXPIRED' || e.code === 'SHOP_SUSPENDED') refresh();
       else if (e.code !== 'NETWORK') toast.error(e.message, { id: 'jobs-err' });
     }
-  }, [tab, refresh]);
+  }, [tab, limit, refresh]);
+
+  const fetchRef = useRef(fetchAll);
+  fetchRef.current = fetchAll;
+  const load = useCallback(() => {
+    lastLoad.current = Date.now();
+    if (inFlight.current) { again.current = true; return inFlight.current; }
+    inFlight.current = (async () => {
+      do {
+        again.current = false;
+        // eslint-disable-next-line no-await-in-loop
+        await fetchRef.current(); // always the newest tab / page size
+      } while (again.current);
+      inFlight.current = null;
+    })();
+    return inFlight.current;
+  }, [fetchAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const liveRef = useRef(false);
   const loadRef = useRef(load);
   loadRef.current = load;
   const [live, setLive] = useState(false);
 
+  const prevTab = useRef(tab);
   useEffect(() => {
-    setJobs(null);
+    if (prevTab.current !== tab) { prevTab.current = tab; setJobs(null); } // "Show More" keeps the list on screen
     load();
-    let last = Date.now();
+    // Fallback polling only when nothing else refreshed recently (socket events and taps also count)
     const t = setInterval(() => {
       const every = liveRef.current ? POLL_LIVE_MS : POLL_MS;
-      if (Date.now() - last >= every && (!document.hidden || desktop)) { last = Date.now(); load(); }
+      if (Date.now() - lastLoad.current >= every && (!document.hidden || desktop)) load();
     }, 1000);
     return () => clearInterval(t);
   }, [load]);
+  useEffect(() => { setLimit(PAGE_SIZE); }, [tab]);
 
-  // Real-time: new upload rings at once, customer payment shows at once
+  // Real-time: new upload rings at once, customer payment shows at once.
+  // socket.io is loaded after the first render (not part of the page chunk) and shared across remounts.
   useEffect(() => {
-    askNotifyPermission();
-    const sock = connectSocket({ who: 'shop' });
-    sock.on('connect', () => { liveRef.current = true; setLive(true); });
-    sock.on('disconnect', () => { liveRef.current = false; setLive(false); });
-    sock.on('job:new', () => loadRef.current()); // load() beeps + notifies for every new token
-    sock.on('job:updated', (e) => {
+    let dead = false;
+    let cleanup = () => {};
+    let timer = null;
+    const soon = () => { clearTimeout(timer); timer = setTimeout(() => loadRef.current(), EVENT_DEBOUNCE_MS); };
+    import('../../lib/socket').then(({ acquireSocket }) => {
+      if (dead) return;
+      const { socket: sock, release } = acquireSocket('shop');
+      const onConnect = () => { liveRef.current = true; setLive(true); };
+      const onDisconnect = () => { liveRef.current = false; setLive(false); };
+      const onNew = () => soon(); // load() beeps + notifies for every new token
+      const onUpdated = (e) => {
+      if (e.what === 'payment' && e.payment === 'claimed' && document.hidden) showLocal(`Token #${e.token}: Customer Paid`, 'Please Verify The Payment.', { tag: `pay-${e.jobId}`, url: '/dashboard' });
       if (e.what === 'payment' && e.payment === 'claimed') toast.success(`Token #${e.token}: Customer Says Paid${e.amount ? ` ${inr(e.amount)}` : ''}. Please Verify.`, { icon: '💸', duration: 6000 });
       if (e.what === 'payment' && e.payment === 'at_shop') toast(`Token #${e.token}: Will Pay At Counter`, { icon: '🧾' });
-      loadRef.current();
-    });
-    return () => sock.disconnect();
+        soon();
+      };
+      // phone unlocked / tab back in front -> refresh at once and reconnect if the socket died
+      const onVisible = () => { if (!document.hidden) { soon(); if (!sock.connected) sock.connect(); } };
+      sock.on('connect', onConnect);
+      sock.on('disconnect', onDisconnect);
+      sock.on('job:new', onNew);
+      sock.on('job:updated', onUpdated);
+      document.addEventListener('visibilitychange', onVisible);
+      if (sock.connected) onConnect();
+      cleanup = () => {
+        sock.off('connect', onConnect); sock.off('disconnect', onDisconnect); sock.off('job:new', onNew); sock.off('job:updated', onUpdated);
+        document.removeEventListener('visibilitychange', onVisible);
+        release();
+      };
+    }).catch(() => {});
+    return () => { dead = true; clearTimeout(timer); cleanup(); };
   }, []);
 
   useEffect(() => {
-    api('/shop/qr', { auth: 'shop' }).then(setQr).catch(() => {});
+    // QR image never changes for a shop: fetch once per browser session
+    if (!cachedQr(shop?.id)) {
+      api('/shop/qr', { auth: 'shop' }).then((q) => {
+        setQr(q);
+        try { sessionStorage.setItem('dp_shop_qr', JSON.stringify({ shopId: shop?.id, qr: { url: q.url, dataUrl: q.dataUrl } })); } catch { /* full */ }
+      }).catch(() => {});
+    }
     api('/shop/settings', { auth: 'shop' }).then((d) => setDefaults(d.printDefaults)).catch(() => {});
     if (desktop) desktop.getSettings().then((s) => setPrinter(s?.printerName || null)).catch(() => {});
   }, []);
@@ -480,20 +691,22 @@ export default function Dashboard() {
     setPreview({ job: null, file: null });
     if (fromPop !== true && window.history.state?.dpPreview) window.history.back();
   }, []);
-  const recordPrintedFile = (job, file) => {
+  const recordPrintedFile = useCallback((job, file) => {
     setPrintProgress((previous) => {
       const printed = new Set(previous[job._id] || []);
       printed.add(file._id);
       return { ...previous, [job._id]: Array.from(printed) };
     });
-  };
-  const clearPrintProgress = (jobId) => {
+  }, []);
+  const clearPrintProgress = useCallback((jobId) => {
     setPrintProgress((previous) => {
       const next = { ...previous };
       delete next[jobId];
       return next;
     });
-  };
+  }, []);
+  const openPreview = useCallback((job, file) => setPreview({ job, file }), []);
+  const openEdit = useCallback((job, file) => setEdit({ job, file }), []);
   const printFromPreview = async (job, file) => {
     closePreview();
     try {
@@ -520,7 +733,27 @@ export default function Dashboard() {
     load();
   };
 
-  const canNotify = !desktop && 'Notification' in window && Notification.permission === 'default';
+  // Alerts: one tap turns on sound + notifications that ring even with the tab closed / screen locked
+  const [alerts, setAlerts] = useState(() => localStorage.getItem('dp_push_shop') || '');
+  const canNotify = !desktop && alerts !== 'on';
+  const turnOnAlerts = async () => {
+    try {
+      const r = await enablePush('shop');
+      if (r === 'on') {
+        localStorage.setItem('dp_push_shop', 'on'); setAlerts('on');
+        api('/shop/push/test', { auth: 'shop', method: 'POST' }).catch(() => {});
+        toast.success('Alerts On. New Jobs Will Ring Even With The Screen Locked.');
+      } else if (r === 'local-only') {
+        toast('Alerts On While This Tab Is Open. (Ask Admin To Add Push Keys For Locked Screen.)', { icon: '🔔' });
+      } else if (r === 'denied') {
+        toast.error('Notifications Are Blocked. Tap The 🔒 Lock Icon Near The Address Bar → Notifications → Allow, Then Tap Again.', { duration: 9000 });
+      } else if (r === 'ios-install') {
+        toast('iPhone: Tap Share → Add To Home Screen, Open The App From There, Then Tap Enable Alerts.', { icon: '📲', duration: 9000 });
+      } else toast.error('This Browser Does Not Support Notifications. Use Chrome.');
+    } catch (e) {
+      toast.error(e.message || 'Could Not Turn On Alerts');
+    }
+  };
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -535,7 +768,7 @@ export default function Dashboard() {
           <p className="text-sm text-ink-soft">{live ? 'New Jobs Appear Instantly' : 'Auto Refresh Every 5 Seconds'} · {shop?.name}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {canNotify && <button type="button" className="btn-outline" onClick={() => Notification.requestPermission()}><BellRing size={16} /> Enable Alerts</button>}
+          {canNotify && <button type="button" className="btn-primary" onClick={turnOnAlerts}><BellRing size={16} /> {isIos() && !isStandalone() ? 'Enable Alerts (Add To Home Screen)' : 'Enable Alerts'}</button>}
           {desktop && (
             <button type="button" className="btn-outline" onClick={() => desktop.openSettings()}>
               <MonitorCheck size={16} className={printer ? 'text-emerald-600' : 'text-amber-500'} /> {printer || 'Choose Printer'}
@@ -575,15 +808,63 @@ export default function Dashboard() {
         <AnimatePresence>
           {jobs?.map((j) => (
             <JobCard key={j._id} job={j} onChanged={load} printedFiles={printProgress[j._id]} onFilePrinted={recordPrintedFile} onPrintProgressClear={clearPrintProgress}
-              onPreview={(job, file) => setPreview({ job, file })}
-              onEdit={(job, file) => setEdit({ job, file })} onShot={setShot} />
+              onPreview={openPreview}
+              onEdit={openEdit} onShot={setShot} />
           ))}
         </AnimatePresence>
+        {jobs && hasMore && (
+          <div className="flex justify-center pt-2">
+            <button type="button" className="btn-outline" onClick={() => setLimit((l) => l + PAGE_SIZE)}>Show More Jobs</button>
+          </div>
+        )}
       </div>
       <Preview job={preview.job} file={preview.file} onClose={closePreview} onPrint={printFromPreview} onEdit={(job, file) => setEdit({ job, file })} />
       <EditFileModal job={edit.job} file={edit.file} defaults={defaults} onClose={() => setEdit({ job: null, file: null })} onSaved={onSavedEdit} />
       <ScreenshotModal job={shot} onClose={() => setShot(null)} />
       <PrintOverlay />
     </div>
+  );
+}
+
+/** Passport photo sheet from one photo */
+function PassportModal({ file, job, onClose, onMake }) {
+  const [count, setCount] = useState(8);
+  const [size, setSize] = useState('35x45');
+  const [rotate, setRotate] = useState(0);
+  const [border, setBorder] = useState(true);
+  const [autoFix, setAutoFix] = useState(true);
+  const opts = (download) => ({ count, size: size.split('x').map(Number), rotate, border, autoFix, download });
+  return (
+    <Modal open={!!file} onClose={onClose} title={`Passport Photos · Token #${job.token}`}>
+      <div className="space-y-4">
+        <p className="truncate text-sm text-ink-soft">{file?.originalName}</p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="label">Photos On One A4</label>
+            <select className="input" value={count} onChange={(e) => setCount(Number(e.target.value))}>
+              <option value={4}>4 Photos</option><option value={8}>8 Photos</option><option value={16}>16 Photos</option><option value={24}>24 Photos</option>
+            </select>
+          </div>
+          <div>
+            <label className="label">Size</label>
+            <select className="input" value={size} onChange={(e) => setSize(e.target.value)}>
+              <option value="35x45">35 × 45 mm (Passport / Most Forms)</option>
+              <option value="51x51">2 × 2 Inch (US Visa)</option>
+              <option value="25x35">25 × 35 mm (Stamp Size)</option>
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-4 text-sm">
+          <button type="button" className="btn-outline btn-sm" onClick={() => setRotate((rotate + 90) % 360)}><RotateCw size={14} /> Rotate {rotate ? `(${rotate}°)` : ''}</button>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={border} onChange={(e) => setBorder(e.target.checked)} /> White Border</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={autoFix} onChange={(e) => setAutoFix(e.target.checked)} /> Auto Fix Brightness</label>
+        </div>
+        <p className="text-xs text-ink-mute">Photo Is Centre-Cropped To The Size. Print At 100% / Actual Size On Photo Paper.</p>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn-outline" onClick={() => onMake(opts(true))}><Download size={16} /> Download PDF</button>
+          <button type="button" className="btn-primary" onClick={() => onMake(opts(false))}><Printer size={16} /> Print</button>
+        </div>
+      </div>
+    </Modal>
   );
 }

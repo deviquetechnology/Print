@@ -2,12 +2,17 @@ const cron = require('node-cron');
 const { env } = require('../config/env');
 const { Job, Payment } = require('../models');
 const storage = require('./storage');
+const { getRedis, redisReady } = require('../config/redis');
 
 async function deleteJobFiles(job) {
   let ok = true;
   const list = [...job.files];
   if (job.payment?.screenshot?.publicId) list.push(job.payment.screenshot); // customer payment screenshot too
   for (const f of list) {
+    if (!f.storageProvider || f.storageProvider === 'cloudinary') {
+      console.warn('[cleanup] skipped legacy Cloudinary file; Cloudinary support is disabled');
+      continue;
+    }
     try {
       await storage.destroy(f);
     } catch (e) {
@@ -40,17 +45,27 @@ async function cleanupExpiredJobs({ batch = 200 } = {}) {
   return { checked: jobs.length, cleaned };
 }
 
+// With 2+ instances only ONE runs each cleanup (Redis lock). No Redis = single instance, always run.
+async function runLocked(fn) {
+  if (!redisReady()) return fn();
+  const ok = await getRedis().set('lock:cleanup', String(process.pid), 'PX', 4 * 60 * 1000, 'NX').catch(() => 'OK');
+  if (ok !== 'OK') return { checked: 0, cleaned: 0, skipped: true };
+  try { return await fn(); } finally { await getRedis().del('lock:cleanup').catch(() => {}); }
+}
+
 let task = null;
 function startCleanupCron() {
   if (task) return task;
   task = cron.schedule(env.cleanupCron, () => {
-    cleanupExpiredJobs()
+    runLocked(() => cleanupExpiredJobs())
       .then((r) => r.checked && console.log(`[cleanup] expired jobs cleaned: ${r.cleaned}/${r.checked}`))
       .catch((e) => console.error('[cleanup] failed', e));
   });
   // run once at boot too
-  cleanupExpiredJobs().catch((e) => console.error('[cleanup] boot run failed', e.message));
+  runLocked(() => cleanupExpiredJobs()).catch((e) => console.error('[cleanup] boot run failed', e.message));
   return task;
 }
 
-module.exports = { cleanupExpiredJobs, deleteJobFiles, startCleanupCron };
+function stopCleanupCron() { if (task) task.stop(); task = null; }
+
+module.exports = { stopCleanupCron, cleanupExpiredJobs, deleteJobFiles, startCleanupCron };

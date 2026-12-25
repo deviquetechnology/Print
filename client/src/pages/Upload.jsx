@@ -4,7 +4,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
 import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode, Eye, Download } from 'lucide-react';
 import { api, API_BASE, assetUrl, newIdempotencyKey } from '../lib/api';
-import { connectSocket, browserNotify, askNotifyPermission, ding } from '../lib/socket';
+import { browserNotify, ding } from '../lib/notify';
+import { enablePush, isIos, isStandalone } from '../lib/push';
 import { bytes, fileKind, inr } from '../lib/format';
 import { countFilePages, pagesInRange, rateFor, round2, upiApps } from '../lib/pricing';
 import Spinner from '../components/Spinner';
@@ -168,6 +169,8 @@ function PayPanel({ order, data, onUpdate }) {
   if (pay.status === 'claimed') {
     return <div className="card flex items-center gap-3 p-5 text-left"><Clock className="shrink-0 text-amber-500" size={30} /><div><p className="font-bold">Payment Sent · {inr(amount)}</p><p className="text-sm text-ink-soft">UTR {pay.utr} · Waiting For The Shop To Verify.</p></div></div>;
   }
+  if (pay.hidden) return null; // shop chose not to show the bill
+  const pm = data.payMethods || { upiApp: true, qr: true, shopQr: true, cash: true };
   if (!pay.online) {
     if (!(amount > 0) || !data.showPrice) return null;
     return (
@@ -178,6 +181,15 @@ function PayPanel({ order, data, onUpdate }) {
     );
   }
   const apps = upiApps(pay.upi);
+  const downloadQr = () => {
+    const a = document.createElement('a');
+    a.href = pay.upi.qrDataUrl;
+    a.download = `Pay-${inr(amount).replace(/[^0-9.]/g, '')}-Token${order.token}.png`;
+    a.click();
+  };
+  const showApps = pm.upiApp && mobile;
+  const showQr = pm.qr && pay.upi.qrDataUrl;
+  const showShopQr = pm.shopQr && pay.upi.shopQrUrl;
   return (
     <div className="card p-5 text-left" id="pay">
       <div className="flex items-center justify-between">
@@ -186,7 +198,7 @@ function PayPanel({ order, data, onUpdate }) {
       </div>
       <p className="text-sm text-ink-soft">To {pay.upi.pn} · {pay.upi.pa}</p>
 
-      {mobile ? (
+      {showApps && (
         <div className="mt-4 grid gap-2">
           {apps.map((a) => (
             <a key={a.id} href={a.href} className={a.primary ? 'btn-primary btn-lg w-full' : 'btn-outline w-full'}>
@@ -195,13 +207,18 @@ function PayPanel({ order, data, onUpdate }) {
           ))}
           <p className="text-center text-xs text-ink-mute">Amount And Note (Token{order.token}) Are Filled Automatically.</p>
         </div>
-      ) : (
-        <div className="mt-4 grid gap-4 sm:grid-cols-2">
-          <div className="text-center">
-            {pay.upi.qrDataUrl ? <img src={pay.upi.qrDataUrl} alt="UPI QR" className="mx-auto h-44 w-44 rounded-xl border border-slate-100" /> : <QrCode className="mx-auto text-brand-200" size={120} />}
-            <p className="mt-1 text-xs font-semibold text-ink-soft">Scan With Any UPI App · {inr(amount)}</p>
-          </div>
-          {pay.upi.shopQrUrl && (
+      )}
+      {(showQr || showShopQr) && (
+        <div className={`mt-4 grid gap-4 ${showQr && showShopQr ? 'sm:grid-cols-2' : ''}`}>
+          {showQr && (
+            <div className="text-center">
+              <img src={pay.upi.qrDataUrl} alt="UPI QR" className="mx-auto h-44 w-44 rounded-xl border border-slate-100" />
+              <p className="mt-1 text-xs font-semibold text-ink-soft">Scan With Any UPI App · {inr(amount)}</p>
+              <button type="button" className="btn-outline btn-sm mx-auto mt-2 flex" onClick={downloadQr}><Download size={14} /> Download QR</button>
+              {mobile && <p className="mt-1 text-[11px] text-ink-mute">Download, Then Open GPay / PhonePe → Scan → Upload From Gallery.</p>}
+            </div>
+          )}
+          {showShopQr && (
             <div className="text-center">
               <img src={assetUrl(pay.upi.shopQrUrl)} alt="Shop UPI QR" className="mx-auto h-44 w-44 rounded-xl border border-slate-100 object-contain" />
               <p className="mt-1 text-xs font-semibold text-ink-soft">Shop QR (Enter {inr(amount)})</p>
@@ -209,11 +226,14 @@ function PayPanel({ order, data, onUpdate }) {
           )}
         </div>
       )}
+      {!showApps && !showQr && !showShopQr && pm.upiApp && (
+        <div className="mt-4 rounded-2xl bg-slate-50 p-3 text-sm">Open Any UPI App On Your Phone And Pay {inr(amount)} To <b>{pay.upi.pa}</b> With Note Token{order.token}.</div>
+      )}
 
       {!showForm ? (
-        <div className="mt-4 grid grid-cols-2 gap-2">
+        <div className={`mt-4 grid gap-2 ${pm.cash ? 'grid-cols-2' : 'grid-cols-1'}`}>
           <button type="button" className="btn-soft" onClick={() => setShowForm(true)}><BadgeCheck size={16} /> I Have Paid</button>
-          <button type="button" className="btn-outline" disabled={busy || pay.status === 'at_shop'} onClick={() => send('shop')}><Wallet size={16} /> Pay At Shop</button>
+          {pm.cash && <button type="button" className="btn-outline" disabled={busy || pay.status === 'at_shop'} onClick={() => send('shop')}><Wallet size={16} /> Pay At Shop</button>}
         </div>
       ) : (
         <div className="mt-4 space-y-3 rounded-2xl bg-slate-50 p-4">
@@ -291,35 +311,60 @@ function Success({ order, onNew }) {
   const [live, setLive] = useState(false);
   const [flash, setFlash] = useState(null); // last live message from the shop
   const status = data.status || 'pending';
+  const liveRef = useRef(false);
+  liveRef.current = live;
   useEffect(() => {
     let alive = true;
     const poll = () => api(`/public/jobs/${order.jobId}?key=${order.accessKey}`).then((d) => alive && setData((x) => ({ ...x, ...d }))).catch(() => {});
     poll();
-    const t = setInterval(() => { if (!live) poll(); }, 10000); // fallback only while live is down
+    // fallback only while live is down (a live connect/disconnect does not trigger an extra fetch)
+    const t = setInterval(() => { if (!liveRef.current) poll(); }, 10000);
     return () => { alive = false; clearInterval(t); };
-  }, [order, tick, live]);
+  }, [order, tick]);
 
-  // Real-time: shop clicks Print / Done / changes price -> this page updates instantly
+  // Real-time: shop clicks Print / Done / changes price -> this page updates instantly.
+  // socket.io is loaded only here, after the order exists (not while the customer picks files).
   useEffect(() => {
-    askNotifyPermission();
-    const sock = connectSocket({ jobId: order.jobId, key: order.accessKey });
-    sock.on('connect', () => setLive(true));
-    sock.on('disconnect', () => setLive(false));
-    sock.on('job:status', (e) => {
-      ding();
-      if (navigator.vibrate) navigator.vibrate([180, 80, 180]);
-      const title = e.status === 'printed' ? `Token #${e.token} Printed!` : `Token #${e.token}`;
-      setFlash({ status: e.status, text: e.message });
-      if (!browserNotify(title, e.message) || !document.hidden) toast.success(e.message, { icon: e.status === 'printed' ? '🖨️' : '✅', duration: 7000 });
-      setTick((n) => n + 1);
-    });
-    sock.on('job:updated', (e) => {
-      if (e.what === 'price' && e.amount > 0) toast(`Shop Updated Your Total: ${inr(e.amount)}`, { icon: '💰' });
-      if (e.what === 'payment' && e.payment === 'verified') toast.success('Payment Verified By Shop. Thank You!');
-      setTick((n) => n + 1);
-    });
-    return () => sock.disconnect();
+    let dead = false;
+    let cleanup = () => {};
+    import('../lib/socket').then(({ connectSocket }) => {
+      if (dead) return;
+      const sock = connectSocket({ jobId: order.jobId, key: order.accessKey });
+      sock.on('connect', () => setLive(true));
+      sock.on('disconnect', () => setLive(false));
+      sock.on('job:status', (e) => {
+        ding();
+        if (navigator.vibrate) navigator.vibrate([180, 80, 180]);
+        const title = e.status === 'printed' ? `Token #${e.token} Printed!` : `Token #${e.token}`;
+        setFlash({ status: e.status, text: e.message });
+        if (!browserNotify(title, e.message, { tag: `job-${order.jobId}` }) || !document.hidden) toast.success(e.message, { icon: e.status === 'printed' ? '🖨️' : '✅', duration: 7000 });
+        setTick((n) => n + 1);
+        if (e.status === 'printed') setTimeout(() => document.getElementById('pay')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 1200);
+      });
+      sock.on('job:updated', (e) => {
+        if (e.what === 'price' && e.amount > 0) toast(`Shop Updated Your Total: ${inr(e.amount)}`, { icon: '💰' });
+        if (e.what === 'payment' && e.payment === 'verified') toast.success('Payment Verified By Shop. Thank You!');
+        setTick((n) => n + 1);
+      });
+      const onVisible = () => { if (!document.hidden) { setTick((n) => n + 1); if (!sock.connected) sock.connect(); } };
+      document.addEventListener('visibilitychange', onVisible);
+      cleanup = () => { document.removeEventListener('visibilitychange', onVisible); sock.disconnect(); };
+    }).catch(() => {});
+    return () => { dead = true; cleanup(); };
   }, [order]);
+
+  // "Notify Me When Printed": needs a tap (browsers block permission popups without one)
+  const notifyKey = `dp_push_job_${order.jobId}`;
+  const [notify, setNotify] = useState(() => localStorage.getItem(notifyKey) || '');
+  const turnOnNotify = async () => {
+    try {
+      const r = await enablePush({ jobId: order.jobId, key: order.accessKey });
+      if (r === 'on' || r === 'local-only') { localStorage.setItem(notifyKey, 'on'); setNotify('on'); toast.success(r === 'on' ? 'Done! We Will Notify You Even If You Lock Your Phone.' : 'Done! Keep This Page Open For The Alert.'); }
+      else if (r === 'denied') toast.error('Notifications Are Blocked. Tap The 🔒 Icon Near The Address Bar → Allow Notifications.', { duration: 8000 });
+      else if (r === 'ios-install') toast('iPhone: Keep This Page Open, We Will Ring Here When Printed.', { icon: '📲', duration: 7000 });
+      else toast('Keep This Page Open, We Will Ring Here When Printed.', { icon: '🔔' });
+    } catch (e) { toast.error(e.message); }
+  };
   const label = { pending: 'Waiting For Print', printed: 'Printed', done: 'Completed', expired: 'Expired', deleted: 'Removed By Shop' }[status] || status;
   return (
     <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="card p-7 text-center">
@@ -344,6 +389,12 @@ function Success({ order, onNew }) {
         <span className={`chip ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}><BellRing size={12} /> {live ? 'Live Updates On' : 'Connecting…'}</span>
         <span className="chip bg-slate-100 text-ink-soft"><Clock size={12} /> Auto Delete: {new Date(order.expiresAt).toLocaleString('en-IN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: 'short' })}</span>
       </div>
+      {status === 'pending' && notify !== 'on' && (
+        <button type="button" className="btn-primary mx-auto mt-5 flex" onClick={turnOnNotify}>
+          <BellRing size={16} /> Notify Me When Printed
+        </button>
+      )}
+      {status === 'pending' && notify !== 'on' && isIos() && !isStandalone() && <p className="mt-1 text-[11px] text-ink-mute">iPhone: Alert Works While This Page Is Open.</p>}
       {data.showPrice && data.breakdown?.length > 0 && (
         <div className="mx-auto mt-5 max-w-xs space-y-1 text-left text-sm">
           {data.breakdown.map((b, i) => (
@@ -380,7 +431,7 @@ export default function UploadPage() {
   const sendingRef = useRef(false); // blocks double / triple taps before React re-renders
   const idemRef = useRef(null); // one key per set of files, reused by retries
   const [order, setOrder] = useState(() => {
-    try { return JSON.parse(sessionStorage.getItem(`dp_order_${slug}`)); } catch { return null; }
+    try { return JSON.parse(localStorage.getItem(`dp_order_${slug}`)); } catch { return null; }
   });
 
   useEffect(() => {
@@ -431,7 +482,7 @@ export default function UploadPage() {
       const d = await uploadWithRetry(`${API_BASE}/public/shops/${slug}/jobs`, fd, idemRef.current, (p) => { setProgress(p); setPhase(p >= 100 ? 'Saving Your Order…' : ''); }, (n) => setPhase(`Connection Problem. Retrying (${n})…`));
       idemRef.current = null;
       setOrder(d);
-      sessionStorage.setItem(`dp_order_${slug}`, JSON.stringify(d));
+      localStorage.setItem(`dp_order_${slug}`, JSON.stringify(d));
       setItems([]);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
@@ -472,7 +523,7 @@ export default function UploadPage() {
             <p className="mt-1 text-sm text-ink-soft">This Shop Is Not Accepting Online Uploads Right Now. Please Contact The Shop Counter.</p>
           </div>
         ) : order ? (
-          <Success order={order} onNew={() => { setOrder(null); sessionStorage.removeItem(`dp_order_${slug}`); }} />
+          <Success order={order} onNew={() => { setOrder(null); localStorage.removeItem(`dp_order_${slug}`); }} />
         ) : (
           <form onSubmit={submit} className="space-y-4">
             <div className="card p-5">

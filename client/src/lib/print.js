@@ -9,6 +9,15 @@ export async function fetchJobFile(jobId, fileId) {
   return res.blob();
 }
 
+/** Word -> PDF on the server. null when the server has no converter */
+export async function fetchWordAsPdf(job, file) {
+  try {
+    const res = await api(`/shop/jobs/${job._id}/files/${file._id}/pdf`, { auth: 'shop', raw: true });
+    const b = await res.blob();
+    return b.size ? new Blob([b], { type: 'application/pdf' }) : null;
+  } catch { return null; }
+}
+
 const kindOf = (file) => (file.mimeType === 'text/plain' || /\.txt$/i.test(file.originalName) ? 'text' : fileKind(file.mimeType, file.originalName));
 
 const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
@@ -138,6 +147,7 @@ export async function printJobFile(job, file, { step } = {}) {
     }
   }
   const p = await buildPrintable(job, file, blob);
+  // Word: downloads and prints from MS Word (Word -> PDF on the server is switched off for now)
   if (p.type === 'doc') return { needsDownload: true };
   await printInIframe(p, { jobId: job._id, title: `Token #${job.token} · ${file.originalName}`, step });
   return { dialog: true };

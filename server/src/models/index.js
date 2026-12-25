@@ -10,4 +10,5 @@ module.exports = {
   Counter: require('./Counter'),
   Setting: require('./Setting'),
   UploadLock: require('./UploadLock'),
+  PushSub: require('./PushSub'),
 };

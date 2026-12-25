@@ -13,6 +13,7 @@ const { env } = require('../config/env');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
 const P = require('../services/jobPricing');
 const { jobChanged } = require('../services/realtime');
+const push = require('../services/push');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('shopkeeper'), loadShop);
@@ -28,11 +29,32 @@ router.put('/profile', requireNotSuspended, validate(S.shopProfile), asyncHandle
   res.json({ shop: publicShop(req.shop) });
 }));
 
+// This device gets "New Job" notifications even when the dashboard tab is closed / screen locked
+router.post('/push', asyncHandler(async (req, res) => {
+  const ok = await push.save({ subscription: req.body?.subscription, shop: req.shop._id, days: 60 });
+  res.json({ ok });
+}));
+router.post('/push/test', asyncHandler(async (req, res) => {
+  await push.pushToShop(req.shop._id, { title: 'Alerts Are On ✅', body: 'New Print Jobs Will Ring Here, Even With The Screen Locked.', url: '/dashboard', tag: 'test' });
+  res.json({ ok: true });
+}));
+
+// QR images only depend on the shop URL: render once (~100 ms CPU) and keep a small in-memory cache
+const qrCache = new Map();
+async function shopQr(url) {
+  if (qrCache.has(url)) return qrCache.get(url);
+  const opts = { errorCorrectionLevel: 'H', margin: 2, width: 1024, color: { dark: '#0B3D91', light: '#FFFFFF' } };
+  const [dataUrl, svg] = await Promise.all([QRCode.toDataURL(url, opts), QRCode.toString(url, { ...opts, type: 'svg' })]);
+  const v = { dataUrl, svg };
+  qrCache.set(url, v);
+  if (qrCache.size > 500) qrCache.delete(qrCache.keys().next().value);
+  return v;
+}
+
 router.get('/qr', requireNotSuspended, asyncHandler(async (req, res) => {
   const url = `${env.publicWebUrl}/s/${req.shop.slug}`;
-  const opts = { errorCorrectionLevel: 'H', margin: 2, width: 1024, color: { dark: '#0B3D91', light: '#FFFFFF' } };
-  const dataUrl = await QRCode.toDataURL(url, opts);
-  const svg = await QRCode.toString(url, { ...opts, type: 'svg' });
+  const { dataUrl, svg } = await shopQr(url);
+  res.set('Cache-Control', 'private, max-age=3600');
   res.json({ url, dataUrl, svg, shopName: req.shop.name });
 }));
 
@@ -48,8 +70,9 @@ const settingsView = (shop) => {
 router.get('/settings', asyncHandler(async (req, res) => res.json(settingsView(req.shop))));
 
 router.put('/pricing', requireNotSuspended, validate(S.shopPricing), asyncHandler(async (req, res) => {
-  const { rates, ...rest } = req.body;
+  const { rates, payMethods, ...rest } = req.body;
   Object.entries(rest).forEach(([k, v]) => req.shop.set(`pricing.${k}`, v));
+  if (payMethods) Object.entries(payMethods).forEach(([k, v]) => req.shop.set(`pricing.payMethods.${k}`, v));
   if (rates) {
     Object.entries(rates).forEach(([size, row]) => Object.entries(row || {}).forEach(([k, v]) => req.shop.set(`pricing.rates.${size}.${k}`, Math.round(v * 100) / 100)));
   }
@@ -106,6 +129,10 @@ const jobView = (j, shop) => {
   return o;
 };
 
+// Fields the dashboard never needs (jobView strips them anyway): skip them in the query
+const JOB_LIST_FIELDS = '-accessKey -purgeAt -idempotencyKey -files.publicId -files.filePath -files.url -files.storageProvider -files.resourceType -files.deliveryType'
+  + ' -payment.screenshot.filePath -payment.screenshot.storageProvider -payment.screenshot.resourceType -payment.screenshot.deliveryType -payment.screenshot.format -payment.screenshot.mimeType';
+
 router.get('/stats', asyncHandler(async (req, res) => {
   const today = istDateString();
   const [todayCount, pending, money] = await Promise.all([
@@ -139,7 +166,8 @@ router.get('/jobs', asyncHandler(async (req, res) => {
     if (!Number.isNaN(d.getTime())) filter.createdAt = { $gt: d };
   }
   const limit = Math.min(200, Number(req.query.limit) || 100);
-  const jobs = await Job.find(filter).sort({ createdAt: -1 }).limit(limit);
+  // lean + projection: plain objects (no mongoose documents) and none of the storage / secret fields
+  const jobs = await Job.find(filter).sort({ createdAt: -1 }).limit(limit).select(JOB_LIST_FIELDS).lean();
   res.json({ jobs: jobs.map((j) => jobView(j, req.shop)), serverTime: now });
 }));
 
@@ -160,7 +188,7 @@ router.patch('/jobs/:id/status', validate(S.z.object({ status: S.z.enum(['pendin
   if (job.status === 'printed') job.printedAt = new Date();
   if (job.status === 'done') job.doneAt = new Date();
   await job.save();
-  jobChanged(job, 'status'); // customer sees "Printed, collect now" instantly
+  jobChanged(job, 'status', { slug: req.shop.slug }); // customer sees "Printed, collect now" instantly
   res.json({ job: jobView(job, req.shop) });
 }));
 
@@ -259,6 +287,46 @@ router.get('/jobs/:id/files/:fileId', asyncHandler(async (req, res) => {
   res.setHeader('Cache-Control', 'private, no-store');
   stream.on('error', (e) => { console.error('[download]', e.message); res.destroy(e); });
   stream.pipe(res);
+}));
+
+// Word / ODT / RTF -> PDF with LibreOffice, so the shop can print Word files from the browser.
+// Needs LibreOffice on the server (see server/Dockerfile). Answers 501 when it is not installed.
+const { execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const SOFFICE = process.env.SOFFICE_PATH || 'soffice';
+let convertQueue = Promise.resolve(); // one conversion at a time keeps memory low on small servers
+router.get('/jobs/:id/files/:fileId/pdf', asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (!job.isDownloadable()) throw new HttpError(410, 'File Has Expired And Was Deleted', 'EXPIRED');
+  const file = job.files.id(req.params.fileId);
+  if (!file) throw new HttpError(404, 'File Not Found', 'NOT_FOUND');
+  if (!/\.(docx?|odt|rtf)$/i.test(file.originalName)) throw new HttpError(400, 'Only Word Files Can Be Converted', 'BAD_TYPE');
+  const run = async () => {
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dp-word-'));
+    try {
+      const ext = path.extname(file.originalName).toLowerCase();
+      const input = path.join(dir, `in${ext}`);
+      const stream = await storage.download(file);
+      await new Promise((ok, bad) => stream.pipe(fs.createWriteStream(input)).on('finish', ok).on('error', bad));
+      await new Promise((ok, bad) => execFile(SOFFICE, ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', 'pdf', '--outdir', dir, input],
+        { timeout: 60000 }, (e) => (e ? bad(e) : ok())));
+      return await fs.promises.readFile(path.join(dir, 'in.pdf'));
+    } finally {
+      fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
+    }
+  };
+  const p = convertQueue.then(run, run);
+  convertQueue = p.catch(() => {});
+  let pdf;
+  try { pdf = await p; } catch (e) {
+    if (e.code === 'ENOENT') throw new HttpError(501, 'Word To PDF Is Not Set Up On This Server', 'NO_CONVERTER');
+    throw new HttpError(500, 'Could Not Convert This Word File', 'CONVERT_FAILED');
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(pdf);
 }));
 
 module.exports = router;

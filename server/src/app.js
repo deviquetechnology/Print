@@ -2,9 +2,16 @@ const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
 const morgan = require('morgan');
+const compression = require('compression');
 const { env } = require('./config/env');
 const { apiLimiter, clientIp } = require('./middleware/rateLimit');
 const { errorHandler, notFound } = require('./middleware/error');
+const mongoose = require('mongoose');
+const { shedLoad, currentLag } = require('./middleware/overload');
+const { redisReady } = require('./config/redis');
+const { breakerStats } = require('./services/resilience');
+
+const shuttingDown = { value: false };
 
 function createApp() {
   const app = express();
@@ -24,6 +31,12 @@ function createApp() {
       maxAge: 600,
     })
   );
+  // gzip JSON / text responses (job lists shrink ~8x on slow mobile data). Files that are already
+  // compressed (PDF, images) are skipped by the default filter; tiny bodies are left as they are.
+  app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => (req.headers['x-no-compression'] ? false : compression.filter(req, res)),
+  }));
   // never write the customer access key (?key=) into logs
   morgan.token('url', (req) => String(req.originalUrl || req.url).replace(/([?&]key=)[^&]*/gi, '$1***'));
   if (!env.isTest) app.use(morgan(env.isProd ? 'combined' : 'dev'));
@@ -34,6 +47,14 @@ function createApp() {
   app.use(express.json({ limit: '100kb' }));
   // health is mounted before the limiter so wake-up pings are never rate limited
   app.get('/api/health', (req, res) => res.json({ ok: true, service: 'devique-print', time: new Date().toISOString(), ip: clientIp(req) }));
+  // readiness: the load balancer stops sending traffic to an instance whose DB link is down
+  app.get('/api/health/ready', (req, res) => {
+    const db = mongoose.connection.readyState === 1;
+    res.status(db && !shuttingDown.value ? 200 : 503).json({
+      ok: db && !shuttingDown.value, db, redis: env.redisUrl ? redisReady() : 'not-used', eventLoopLagMs: currentLag(), breakers: breakerStats(),
+    });
+  });
+  app.use('/api', shedLoad);
   app.use('/api', apiLimiter);
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/public', require('./routes/public'));
@@ -46,4 +67,4 @@ function createApp() {
   return app;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, shuttingDown };

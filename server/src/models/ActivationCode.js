@@ -21,4 +21,6 @@ const activationCodeSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+activationCodeSchema.index({ createdAt: -1 }); // admin codes list, newest first
+
 module.exports = mongoose.model('ActivationCode', activationCodeSchema);

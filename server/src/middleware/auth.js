@@ -4,7 +4,7 @@ const { HttpError, asyncHandler } = require('../utils/http');
 const { User, Shop } = require('../models');
 
 function signToken(user) {
-  return jwt.sign({ sub: String(user._id), role: user.role }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
+  return jwt.sign({ sub: String(user._id), role: user.role, tv: user.tokenVersion || 0 }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
 }
 
 const requireAuth = asyncHandler(async (req, _res, next) => {
@@ -19,6 +19,7 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   }
   const user = await User.findById(payload.sub);
   if (!user || !user.active) throw new HttpError(401, 'Account Not Found Or Disabled', 'UNAUTHENTICATED');
+  if ((payload.tv || 0) !== (user.tokenVersion || 0)) throw new HttpError(401, 'Password Changed. Please Login Again', 'UNAUTHENTICATED');
   req.user = user;
   next();
 });

@@ -1,14 +1,14 @@
 /**
- * Load / concurrency test (local, no real Cloudinary).
+ * Load / concurrency test (local, no real storage service).
  *   npm run load
  * - 5 shops x 5 customers upload at the SAME time (2 files each, one ~4 MB PDF)
  * - every customer comes from ONE IP (shop Wi-Fi) with REAL rate limits on
  * - triple-click: 3 parallel requests with the same Idempotency-Key -> exactly 1 job
  * - retry after success -> same job back (no 2nd job, no 2nd upload)
- * - flaky Cloudinary (first upload fails) -> client retry with same key -> 1 job
+ * - flaky storage (first upload fails) -> client retry with same key -> 1 job
  * - tokens unique + sequential per shop, shop A cannot read shop B jobs
  * - peak RSS while uploading (files are streamed from disk, not held in RAM)
- * Cloudinary is mocked by a driver that STREAMS the temp file like the real SDK and adds latency.
+ * Storage is mocked by a driver that STREAMS the temp file and adds latency.
  */
 process.env.NODE_ENV = 'test';
 process.env.RATE_LIMIT_TEST = '1'; // real production limits
@@ -50,16 +50,16 @@ async function makePdf(pages, padMb) {
   await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
   await seed({ log: () => {} });
 
-  // ---- mocked Cloudinary: streams the file, 150-600 ms latency, optional failure ----
+  // ---- mocked storage: streams the file, 150-600 ms latency, optional failure ----
   const stored = new Map();
   let uploadCalls = 0;
   let failNext = 0;
   storage.setDriver({
-    name: 'mock-cloudinary',
+    name: 'mock-storage',
     async upload({ buffer, filePath, originalName, mimeType }) {
       uploadCalls += 1;
       await sleep(150 + Math.random() * 450);
-      if (failNext > 0) { failNext -= 1; throw new Error('mock cloudinary 500'); }
+      if (failNext > 0) { failNext -= 1; throw new Error('mock storage 500'); }
       let size = 0;
       const hash = crypto.createHash('sha1');
       if (filePath) {
@@ -147,13 +147,13 @@ async function makePdf(pages, padMb) {
   const jobsWithKey = await models.Job.countDocuments({ customerName: 'Triple Click' });
   check('triple-click -> all 3 answered OK', triple.every((r) => r.status === 201 || r.status === 200), triple.map((r) => r.status).join(','));
   check('triple-click -> exactly 1 job, same jobId + token for all', ids.size === 1 && jobsWithKey === 1, `jobs=${jobsWithKey}, token #${triple[0].data?.token}`);
-  check('triple-click -> files uploaded to Cloudinary only once', uploadCalls - before === 2, `${uploadCalls - before} uploads for 2 files`);
+  check('triple-click -> files uploaded to storage only once', uploadCalls - before === 2, `${uploadCalls - before} uploads for 2 files`);
 
   // ===== 3. retry after success (phone lost the response) =====
   const retry = await upload(shops[0].slug, orderForm('Triple Click', ''), key);
   check('retry with same key -> 200 replay of the same job', retry.status === 200 && String(retry.data.jobId) === [...ids][0] && retry.headers.get('idempotent-replay') === 'true');
 
-  // ===== 4. Cloudinary fails once -> client retries same key -> 1 job =====
+  // ===== 4. Storage fails once -> client retries same key -> 1 job =====
   const k2 = newKey();
   failNext = 1;
   const first = await upload(shops[1].slug, orderForm('Flaky', ''), k2);

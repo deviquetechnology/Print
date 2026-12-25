@@ -5,6 +5,11 @@ import { Toaster } from 'react-hot-toast';
 import App from './App';
 import { ShopAuthProvider } from './lib/auth';
 import './index.css';
+import { registerSW } from './lib/push';
+
+// service worker for notifications with the tab closed / phone locked; registered after load so it never competes with the first paint
+if (document.readyState === 'complete') registerSW();
+else window.addEventListener('load', () => registerSW(), { once: true });
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

@@ -80,6 +80,7 @@ jobSchema.index({ shop: 1, createdAt: -1 });
 jobSchema.index({ shop: 1, tokenDate: 1, token: 1 }, { unique: true });
 jobSchema.index({ shop: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
 jobSchema.index({ shop: 1, status: 1, expiresAt: 1 }); // dashboard lists
+jobSchema.index({ shop: 1, status: 1, createdAt: -1 }); // dashboard lists sorted newest first (status tabs)
 jobSchema.index({ expiresAt: 1, filesDeleted: 1 }); // cleanup cron
 
 jobSchema.methods.isDownloadable = function isDownloadable(now = new Date()) {

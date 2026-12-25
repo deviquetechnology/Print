@@ -19,6 +19,15 @@ const shopSchema = new mongoose.Schema(
       acceptUpi: { type: Boolean, default: false },
       // when the customer sees the price + Pay button: right after upload, or only after the shop prints
       paymentWhen: { type: String, enum: ['upload', 'after_print'], default: 'upload' },
+      // false = customer never sees the bill / Pay box (shop collects its own way)
+      showBill: { type: Boolean, default: true },
+      // which ways to pay the customer sees (shopkeeper's choice)
+      payMethods: {
+        upiApp: { type: Boolean, default: true }, // "Pay With GPay / PhonePe / Paytm" buttons (amount pre-filled)
+        qr: { type: Boolean, default: true }, // QR with the exact amount + Download QR
+        shopQr: { type: Boolean, default: true }, // shop's own printed UPI QR image
+        cash: { type: Boolean, default: true }, // "Pay At Counter"
+      },
       mode: { type: String, enum: ['simple', 'perSize'], default: 'simple' },
       // INR per printed page (per side). simple mode uses only A4 + otherSizeExtra
       rates: {
@@ -44,6 +53,10 @@ const shopSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+// admin shop list (newest first, status filters) and stats counts
+shopSchema.index({ createdAt: -1 });
+shopSchema.index({ status: 1, subscriptionEndsAt: 1 });
 
 shopSchema.methods.hasActiveSubscription = function hasActiveSubscription(now = new Date()) {
   return !!(this.subscriptionEndsAt && this.subscriptionEndsAt > now);

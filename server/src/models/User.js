@@ -11,6 +11,8 @@ const userSchema = new mongoose.Schema(
     shop: { type: mongoose.Schema.Types.ObjectId, ref: 'Shop' },
     active: { type: Boolean, default: true },
     lastLoginAt: Date,
+    // bumped on password change / admin logout-all: every older JWT stops working
+    tokenVersion: { type: Number, default: 0 },
   },
   { timestamps: true }
 );
@@ -25,6 +27,7 @@ userSchema.set('toJSON', {
   transform: (_doc, ret) => {
     delete ret.passwordHash;
     delete ret.__v;
+    delete ret.tokenVersion;
     return ret;
   },
 });

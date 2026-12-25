@@ -1,19 +1,104 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import {
   QrCode, Upload, Ticket, Printer, ShieldCheck, Timer, MonitorDown, Smartphone, Zap, BellRing, Check, ArrowRight, Menu, X,
   IndianRupee, LockKeyhole, ChevronDown, Store, PlayCircle,
 } from 'lucide-react';
 import VideoGuide from '../components/VideoGuide';
+import HeroStatic from '../components/HeroStatic';
 import Logo from '../components/Logo';
 import { api } from '../lib/api';
 import { inr } from '../lib/format';
 
 const Hero3D = lazy(() => import('../components/Hero3D'));
-gsap.registerPlugin(ScrollTrigger);
+
+/** 3D hero only on capable desktops: wide screen, enough cores / memory, WebGL, no reduced motion or data saver. */
+function canRun3D() {
+  try {
+    if (!window.matchMedia('(min-width: 1024px)').matches) return false;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    if (navigator.connection?.saveData) return false;
+    if (/(^|-)2g$/.test(navigator.connection?.effectiveType || '')) return false;
+    if ((navigator.hardwareConcurrency || 4) < 4) return false;
+    if ((navigator.deviceMemory || 8) < 4) return false;
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (!gl) return false;
+    // software rendering (no real GPU) would make the 3D scene janky: keep the static hero
+    const info = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : '';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return !/swiftshader|llvmpipe|software|basic render/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
+/** Waits for the page load + an idle moment before asking for the 3D scene (keeps it off the critical path). */
+function useIdle3D() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!canRun3D()) return undefined;
+    let idle; let timer;
+    const go = () => {
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(() => setOn(true), { timeout: 3000 });
+      else timer = setTimeout(() => setOn(true), 1500);
+    };
+    if (document.readyState === 'complete') go();
+    else window.addEventListener('load', go, { once: true });
+    return () => {
+      window.removeEventListener('load', go);
+      if (idle && window.cancelIdleCallback) window.cancelIdleCallback(idle);
+      clearTimeout(timer);
+    };
+  }, []);
+  return on;
+}
+
+/**
+ * Scroll reveal without GSAP. Only elements that start below the fold are hidden ("armed"),
+ * and one IntersectionObserver lives for the whole page, so every armed element is revealed
+ * once it scrolls in (no blank sections). Elements added later (pricing cards) are armed on `dep`.
+ */
+const REVEAL_SEL = '.reveal, .step-card, .feature-card, .step-line';
+function useReveal(rootRef, dep) {
+  const io = useRef(null);
+  useEffect(() => {
+    if (!('IntersectionObserver' in window)) return undefined;
+    io.current = new IntersectionObserver((entries) => {
+      entries.forEach((e) => {
+        if (!e.isIntersecting) return;
+        const el = e.target;
+        io.current.unobserve(el);
+        el.classList.add('is-in');
+        if (el.classList.contains('reveal-armed')) {
+          const done = () => { el.classList.remove('reveal-armed', 'is-in'); el.style.transitionDelay = ''; };
+          el.addEventListener('transitionend', done, { once: true });
+          setTimeout(done, 1600 + Number(el.dataset.delay || 0)); // in case transitionend never fires
+        }
+      });
+    }, { rootMargin: '0px 0px -6% 0px', threshold: 0.01 });
+    return () => io.current.disconnect();
+  }, []);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const vh = window.innerHeight;
+    root.querySelectorAll(REVEAL_SEL).forEach((el) => {
+      if (el.dataset.rv) return;
+      el.dataset.rv = '1';
+      if (el.classList.contains('step-line')) {
+        if (reduced || !io.current) el.classList.add('is-in'); else io.current.observe(el);
+        return;
+      }
+      if (reduced || !io.current || el.getBoundingClientRect().top < vh * 0.9) return; // on screen: never hide
+      el.classList.add('reveal-armed');
+      if (el.dataset.delay) el.style.transitionDelay = `${el.dataset.delay}ms`;
+      io.current.observe(el);
+    });
+  }, [rootRef, dep]);
+}
 
 const STEPS = [
   { icon: QrCode, title: 'Customer Scans Shop QR', text: 'Your Shop Poster Has A Unique QR Code. No App, No Login Needed.' },
@@ -63,28 +148,18 @@ export default function Landing() {
     api('/public/plans').then((d) => setPlans(d.plans)).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    const ctx = gsap.context(() => {
-      gsap.utils.toArray('.reveal').forEach((el) => {
-        gsap.from(el, { y: 40, opacity: 0, duration: 0.8, ease: 'power3.out', scrollTrigger: { trigger: el, start: 'top 88%' } });
-      });
-      gsap.from('.step-card', {
-        y: 50, opacity: 0, stagger: 0.12, duration: 0.7, ease: 'power3.out', scrollTrigger: { trigger: '.steps-grid', start: 'top 80%' },
-      });
-      gsap.from('.feature-card', {
-        y: 40, opacity: 0, stagger: 0.08, duration: 0.6, ease: 'power2.out', scrollTrigger: { trigger: '.feature-grid', start: 'top 82%' },
-      });
-      gsap.to('.step-line', { scaleX: 1, ease: 'none', scrollTrigger: { trigger: '.steps-grid', start: 'top 75%', end: 'bottom 60%', scrub: true } });
-    }, root);
-    return () => ctx.revert();
-  }, [plans.length]);
+  useReveal(root, plans.length);
+  const idle3D = useIdle3D();
+  const [slow3D, setSlow3D] = useState(false);
+  const show3D = idle3D && !slow3D;
+  const [ready3D, setReady3D] = useState(false);
 
   const desktopUrl = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '#';
 
   return (
     <div ref={root} className="overflow-x-hidden">
       {/* Nav */}
-      <header className="fixed inset-x-0 top-0 z-40 border-b border-white/60 bg-white/75 backdrop-blur-xl">
+      <header className="fixed inset-x-0 top-0 z-40 border-b border-white/60 bg-white/90 md:bg-white/75 md:backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <Logo />
           <nav className="hidden items-center gap-7 text-sm font-medium text-ink-soft md:flex">
@@ -113,23 +188,23 @@ export default function Landing() {
       {/* Hero */}
       <section className="relative pt-24 sm:pt-28">
         <div className="grid-bg absolute inset-0 -z-10 [mask-image:radial-gradient(ellipse_at_top,black,transparent_70%)]" />
-        <div className="absolute -top-40 left-1/2 -z-10 h-[520px] w-[820px] -translate-x-1/2 rounded-full bg-brand-200/40 blur-3xl" />
+        <div className="absolute -top-40 left-1/2 -z-10 h-[520px] w-[820px] -translate-x-1/2 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(188,215,255,.55), rgba(188,215,255,.25) 55%, rgba(188,215,255,0))' }} />
         <div className="mx-auto grid max-w-6xl items-center gap-6 px-4 lg:grid-cols-2">
           <div className="py-6 lg:py-16">
-            <motion.span initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="chip bg-brand-50 text-brand-700 ring-1 ring-brand-100">
+            <span className="anim-up chip bg-brand-50 text-brand-700 ring-1 ring-brand-100">
               <QrCode size={13} /> Made For Indian Xerox &amp; Print Shops
-            </motion.span>
-            <motion.h1 initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }}
-              className="mt-4 text-4xl font-extrabold leading-[1.08] sm:text-5xl lg:text-6xl">
+            </span>
+            <h1 style={{ animationDelay: '60ms' }}
+              className="anim-up mt-4 text-4xl font-extrabold leading-[1.08] sm:text-5xl lg:text-6xl">
               Scan. Upload. <span className="bg-gradient-to-r from-brand-600 to-brand-400 bg-clip-text text-transparent">Print.</span>
-            </motion.h1>
-            <motion.p initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.16 }} className="mt-5 max-w-lg text-lg text-ink-soft">
+            </h1>
+            <p style={{ animationDelay: '120ms' }} className="anim-up mt-5 max-w-lg text-lg text-ink-soft">
               Customers Scan Your Shop QR, Upload Files From Their Phone And Get A Token. You Print In One Click. Files Auto Delete — No WhatsApp, No Pen Drive.
-            </motion.p>
-            <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.24 }} className="mt-8 flex flex-wrap gap-3">
+            </p>
+            <div style={{ animationDelay: '180ms' }} className="anim-up mt-8 flex flex-wrap gap-3">
               <Link to="/register" className="btn-primary btn-lg">Register Your Shop <ArrowRight size={18} /></Link>
               <a href="#videos" className="btn-outline btn-lg"><PlayCircle size={18} /> Watch How To Use</a>
-            </motion.div>
+            </div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink-soft">
               {['Free Trial', 'Live Notifications', 'UPI / Razorpay', 'Windows Desktop App'].map((t) => (
                 <span key={t} className="flex items-center gap-1.5"><Check size={16} className="text-brand-600" /> {t}</span>
@@ -137,14 +212,17 @@ export default function Landing() {
             </div>
           </div>
           <div className="relative h-[380px] sm:h-[460px] lg:h-[560px]">
-            <Suspense fallback={<div className="grid h-full place-items-center"><QrCode size={120} className="text-brand-200" /></div>}>
-              <Hero3D />
-            </Suspense>
-            <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.6 }}
-              className="card absolute bottom-8 left-2 flex items-center gap-3 px-4 py-3 sm:left-6">
+            <HeroStatic className={`transition-opacity duration-700 ${ready3D && show3D ? 'opacity-0' : 'opacity-100'}`} />
+            {show3D && (
+              <div className={`absolute inset-0 transition-opacity duration-700 ${ready3D ? 'opacity-100' : 'opacity-0'}`}>
+                <Suspense fallback={null}><Hero3D onReady={() => setReady3D(true)} onSlow={() => { setSlow3D(true); setReady3D(false); }} /></Suspense>
+              </div>
+            )}
+            <div style={{ animationDelay: '450ms' }}
+              className="anim-left card absolute bottom-8 left-2 flex items-center gap-3 px-4 py-3 sm:left-6">
               <div className="grid h-10 w-10 place-items-center rounded-xl bg-emerald-50 font-display text-lg font-extrabold text-emerald-600">#12</div>
               <div><p className="text-sm font-bold">New Job Received</p><p className="text-xs text-ink-mute">Resume.pdf · 2 Copies · B&amp;W</p></div>
-            </motion.div>
+            </div>
           </div>
         </div>
       </section>
@@ -158,7 +236,7 @@ export default function Landing() {
         <div className="steps-grid relative mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="step-line absolute left-0 right-0 top-12 hidden h-0.5 origin-left scale-x-0 bg-gradient-to-r from-brand-200 via-brand-500 to-brand-200 lg:block" />
           {STEPS.map((s, i) => (
-            <div key={s.title} className="step-card card relative p-6">
+            <div key={s.title} className="step-card card relative p-6" data-delay={i * 90}>
               <div className="mb-4 flex items-center justify-between">
                 <div className="grid h-12 w-12 place-items-center rounded-2xl bg-brand-600 text-white shadow-lift"><s.icon size={22} /></div>
                 <span className="font-display text-4xl font-extrabold text-brand-100">0{i + 1}</span>
@@ -174,7 +252,7 @@ export default function Landing() {
       <section className="mx-auto max-w-6xl px-4 pb-6">
         <div className="grid gap-5 md:grid-cols-2">
           <div className="reveal card relative overflow-hidden p-7">
-            <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full bg-brand-100/60 blur-2xl" />
+            <div className="absolute -right-10 -top-10 h-40 w-40 rounded-full" style={{ background: 'radial-gradient(closest-side, rgba(217,232,255,.9), rgba(217,232,255,0))' }} />
             <div className="relative">
               <div className="mb-4 grid h-12 w-12 place-items-center rounded-2xl bg-brand-50 text-brand-600"><Smartphone size={22} /></div>
               <h3 className="text-xl font-extrabold">For Customers</h3>
@@ -218,8 +296,8 @@ export default function Landing() {
             <h2 className="mt-2 text-3xl font-extrabold sm:text-4xl">Everything A Busy Print Counter Needs</h2>
           </div>
           <div className="feature-grid mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {FEATURES.map((f) => (
-              <div key={f.title} className="feature-card card p-6 transition hover:-translate-y-1 hover:shadow-lift">
+            {FEATURES.map((f, i) => (
+              <div key={f.title} className="feature-card card p-6 transition hover:-translate-y-1 hover:shadow-lift" data-delay={(i % 3) * 70}>
                 <div className="mb-4 grid h-11 w-11 place-items-center rounded-xl bg-brand-50 text-brand-600"><f.icon size={20} /></div>
                 <h3 className="font-bold">{f.title}</h3>
                 <p className="mt-1.5 text-sm text-ink-soft">{f.text}</p>
@@ -273,7 +351,7 @@ export default function Landing() {
           </div>
           <div className="grid grid-cols-2 gap-3 text-sm">
             {['Printer Picker', 'Silent Print', 'New Job Alerts', 'Auto Updates Dashboard'].map((t) => (
-              <div key={t} className="rounded-2xl bg-white/10 p-4 font-semibold ring-1 ring-white/20 backdrop-blur"><Check size={16} className="mb-2" />{t}</div>
+              <div key={t} className="rounded-2xl bg-white/10 p-4 font-semibold ring-1 ring-white/20"><Check size={16} className="mb-2" />{t}</div>
             ))}
           </div>
         </div>

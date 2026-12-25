@@ -5,7 +5,8 @@ import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import toast from 'react-hot-toast';
 import { api, tokens } from '../lib/api';
-import { connectSocket, ding } from '../lib/socket';
+import { adminStats } from '../lib/adminStats';
+import { ding } from '../lib/notify';
 
 const NAV = [
   ['/admin', BarChart3, 'Dashboard', true],
@@ -26,6 +27,7 @@ export default function AdminLayout() {
 
   useEffect(() => {
     if (!tokens.get('admin')) return setMe(null);
+    adminStats().catch(() => {}); // start the dashboard numbers together with the login check (no waterfall)
     api('/auth/me', { auth: 'admin' })
       .then((d) => setMe(d.user.role === 'superadmin' ? d.user : null))
       .catch(() => setMe(null));
@@ -36,13 +38,21 @@ export default function AdminLayout() {
 
   useEffect(() => {
     if (!me) return undefined;
-    const tick = () => api('/admin/stats', { auth: 'admin' }).then((s) => setPending(s.pendingPayments)).catch(() => {});
+    // pending-payments badge; the Stats page shares the same request (see lib/adminStats)
+    const tick = (fresh) => adminStats(fresh).then((s) => setPending(s.pendingPayments)).catch(() => {});
     tick();
-    const t = setInterval(tick, 30000);
-    // live: new manual UPI payment from a shop
-    const sock = connectSocket({ who: 'admin' });
-    sock.on('payment:new', (p) => { ding(); toast.success(`New Payment ${p.amount ? `₹${p.amount} ` : ''}From ${p.shopName}`, { icon: '💰' }); tick(); });
-    return () => { clearInterval(t); sock.disconnect(); };
+    const t = setInterval(() => { if (!document.hidden) tick(true); }, 60000); // socket below pushes new payments at once
+    // live: new manual UPI payment from a shop (socket.io loads after the first render, one shared connection)
+    let dead = false;
+    let cleanup = () => {};
+    import('../lib/socket').then(({ acquireSocket }) => {
+      if (dead) return;
+      const { socket: sock, release } = acquireSocket('admin');
+      const onPay = (p) => { ding(); toast.success(`New Payment ${p.amount ? `₹${p.amount} ` : ''}From ${p.shopName}`, { icon: '💰' }); tick(true); };
+      sock.on('payment:new', onPay);
+      cleanup = () => { sock.off('payment:new', onPay); release(); };
+    }).catch(() => {});
+    return () => { dead = true; clearInterval(t); cleanup(); };
   }, [me]);
 
   if (me === undefined) return <Spinner full />;

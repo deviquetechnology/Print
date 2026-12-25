@@ -42,12 +42,6 @@ const env = {
     urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT,
     folder: process.env.IMAGEKIT_FOLDER || 'devique-print',
   },
-  cloudinary: {
-    cloudName: process.env.CLOUDINARY_CLOUD_NAME,
-    apiKey: process.env.CLOUDINARY_API_KEY,
-    apiSecret: process.env.CLOUDINARY_API_SECRET,
-    folder: process.env.CLOUDINARY_FOLDER || 'devique-print',
-  },
   maxFileMb: num(process.env.MAX_FILE_MB, 10), // Keep below ImageKit's 25 MB free-plan upload limit
   maxFilesPerJob: num(process.env.MAX_FILES_PER_JOB, 10),
   razorpay: {
@@ -56,13 +50,30 @@ const env = {
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
   },
   cleanupCron: process.env.CLEANUP_CRON || '*/5 * * * *',
+  // Shared state for running 2+ API instances (rate limits, captcha, sockets, cron lock). Optional.
+  redisUrl: process.env.REDIS_URL || '',
+  // Web Push (notifications even when the tab is closed / phone locked). npm run vapid -> keys
+  vapid: {
+    publicKey: process.env.VAPID_PUBLIC_KEY || '',
+    privateKey: process.env.VAPID_PRIVATE_KEY || '',
+    subject: process.env.VAPID_SUBJECT || 'mailto:info@deviquetechnology.in',
+  },
+  // MongoDB pool per instance. Total connections = pool x instances (Atlas M0 allows 500).
+  mongoPoolSize: num(process.env.MONGO_POOL_SIZE, 30),
+  // Load shedding: answer 503 + Retry-After when the event loop lags more than this (ms). 0 = off
+  maxEventLoopLagMs: num(process.env.MAX_EVENT_LOOP_LAG_MS, 300),
+  // Timeout for every call to ImageKit / Razorpay (ms)
+  externalTimeoutMs: num(process.env.EXTERNAL_TIMEOUT_MS, 60000),
   jobRecordRetentionDays: num(process.env.JOB_RECORD_RETENTION_DAYS, 7),
 };
 
 function assertEnv() {
   const missing = [];
   if (!env.mongoUri) missing.push('MONGODB_URI');
-  if (!env.jwtSecret || env.jwtSecret.length < 16) missing.push('JWT_SECRET (min 16 chars)');
+  if (!env.jwtSecret || env.jwtSecret.length < (env.isProd ? 32 : 16)) missing.push(`JWT_SECRET (min ${env.isProd ? 32 : 16} chars)`);
+  if (!['imagekit', 'local', 'memory'].includes(env.storageDriver)) {
+    missing.push('STORAGE_DRIVER (use imagekit, local, or memory)');
+  }
   if (env.storageDriver === 'imagekit') {
     ['privateKey', 'urlEndpoint'].forEach((k) => {
       if (!env.imagekit[k]) missing.push(`IMAGEKIT_${k.replace(/[A-Z]/g, (m) => '_' + m).toUpperCase()}`);
@@ -70,11 +81,6 @@ function assertEnv() {
     if (env.imagekit.privateKey && !env.imagekit.privateKey.startsWith('private_')) {
       missing.push('IMAGEKIT_PRIVATE_KEY (must be the ImageKit Private API key starting with private_)');
     }
-  }
-  if (env.storageDriver === 'cloudinary' || (env.isProd && env.storageDriver === 'imagekit')) {
-    ['cloudName', 'apiKey', 'apiSecret'].forEach((k) => {
-      if (!env.cloudinary[k]) missing.push(`CLOUDINARY_${k.replace(/[A-Z]/g, (m) => '_' + m).toUpperCase()}`);
-    });
   }
   if (env.isProd && !process.env.CORS_ORIGINS) missing.push('CORS_ORIGINS (your Vercel / web URL)');
   if (env.isProd && !process.env.PUBLIC_WEB_URL) missing.push('PUBLIC_WEB_URL');

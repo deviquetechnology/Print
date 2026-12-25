@@ -24,34 +24,37 @@ export function connectSocket({ who, jobId, key } = {}) {
   });
 }
 
-/** Browser notification (asks permission once). Returns true when shown. */
-export function browserNotify(title, body) {
-  try {
-    if (!('Notification' in window)) return false;
-    if (Notification.permission === 'granted') {
-      // eslint-disable-next-line no-new
-      new Notification(title, { body, icon: '/favicon.svg' });
-      return true;
-    }
-  } catch { /* some phones block the constructor */ }
-  return false;
+/**
+ * One shared live connection per signed-in dashboard ("shop" / "admin"), reference counted.
+ * Remounting a page (tab switch, React StrictMode in dev) reuses the open socket instead of
+ * opening a second one; it closes a moment after the last user releases it.
+ *   const { socket, release } = acquireSocket('shop');  ...  release();
+ */
+const shared = {};
+export function acquireSocket(who) {
+  let entry = shared[who];
+  if (entry && entry.token !== tokens.get(who)) { entry.socket.disconnect(); entry = null; delete shared[who]; }
+  if (!entry) {
+    entry = { socket: connectSocket({ who }), refs: 0, token: tokens.get(who), timer: null };
+    shared[who] = entry;
+  }
+  clearTimeout(entry.timer);
+  entry.refs += 1;
+  let released = false;
+  return {
+    socket: entry.socket,
+    release() {
+      if (released) return;
+      released = true;
+      entry.refs -= 1;
+      if (entry.refs <= 0) {
+        entry.timer = setTimeout(() => {
+          if (entry.refs <= 0 && shared[who] === entry) { entry.socket.disconnect(); delete shared[who]; }
+        }, 3000);
+      }
+    },
+  };
 }
 
-export function askNotifyPermission() {
-  try {
-    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission();
-  } catch { /* ignore */ }
-}
-
-/** Short "ding" for live alerts */
-export function ding() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    [0, 0.16].forEach((t, i) => {
-      const o = ctx.createOscillator(); const g = ctx.createGain();
-      o.frequency.value = i ? 1175 : 880; o.connect(g); g.connect(ctx.destination);
-      g.gain.setValueAtTime(0.14, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.15);
-      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.16);
-    });
-  } catch { /* no audio */ }
-}
+// Kept for old imports: notification helpers now live in ./notify (no socket.io needed for them)
+export { browserNotify, askNotifyPermission, ding } from './notify';

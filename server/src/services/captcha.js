@@ -3,10 +3,12 @@
  * GET  /api/auth/captcha -> { id, svg }   (id is a signed, short lived token)
  * POST /api/auth/login   -> { ..., captchaId, captchaText }
  * Stateless: the answer is never sent to the browser, only an HMAC of it.
- * Each captcha works ONCE (used ids kept in memory until they expire).
+ * Each captcha works ONCE: used ids are kept in Redis (shared by all instances) when REDIS_URL
+ * is set, else in memory (single instance).
  */
 const crypto = require('crypto');
 const { env } = require('../config/env');
+const { getRedis, redisReady } = require('../config/redis');
 
 const CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; // no 0/O, 1/I/L
 const LEN = 5;
@@ -49,16 +51,31 @@ function cleanup() {
   for (const [k, v] of used) if (v < now) used.delete(k);
 }
 
-/** true when the answer matches; every id can be checked only once */
-function verifyCaptcha(id, answer) {
-  if (typeof id !== 'string' || typeof answer !== 'string') return false;
+// true the first time a nonce is seen, false on a replay
+async function claimNonce(nonce, exp) {
+  if (redisReady()) {
+    try {
+      const ok = await getRedis().set(`cap:${nonce}`, '1', 'PX', Math.max(1000, exp - Date.now()), 'NX');
+      return ok === 'OK';
+    } catch (e) {
+      console.error('[captcha] redis failed, using memory', e.message);
+    }
+  }
+  if (used.has(nonce)) return false;
+  used.set(nonce, exp);
+  if (used.size > 5000) cleanup();
+  return true;
+}
+
+/** true when the answer matches; every id can be checked only once (across all instances) */
+async function verifyCaptcha(id, answer) {
+  if (typeof id !== 'string' || typeof answer !== 'string' || id.length > 200 || answer.length > 20) return false;
   const parts = id.split('.');
   if (parts.length !== 3) return false;
   const [expStr, nonce, mac] = parts;
   const exp = Number(expStr);
-  if (!exp || exp < Date.now() || used.has(nonce)) return false;
-  used.set(nonce, exp);
-  if (used.size > 5000) cleanup();
+  if (!exp || exp < Date.now() || exp > Date.now() + TTL_MS + 60000) return false;
+  if (!(await claimNonce(nonce, exp))) return false;
   const want = sign(`${expStr}.${nonce}.${answer.trim().toUpperCase()}`);
   const a = Buffer.from(want); const b = Buffer.from(mac);
   return a.length === b.length && crypto.timingSafeEqual(a, b);

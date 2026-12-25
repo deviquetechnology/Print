@@ -1,4 +1,5 @@
 const express = require('express');
+const { callExternal } = require('../services/resilience');
 const S = require('./schemas');
 const { validate } = require('../utils/validate');
 const { asyncHandler, HttpError } = require('../utils/http');
@@ -83,12 +84,20 @@ router.post('/razorpay/order', paymentLimiter, validate(S.quote), asyncHandler(a
   if (!methods.razorpay) throw new HttpError(400, 'Online Payment Is Not Available Right Now', 'METHOD_DISABLED');
   if (q.amount < 1) throw new HttpError(400, 'Minimum Online Payment Is ₹1', 'AMOUNT_TOO_LOW');
   const payment = await Payment.create(newPaymentDoc(req, q, 'razorpay', 'created'));
-  const order = await razorpay().orders.create({
-    amount: Math.round(q.amount * 100), // paise
-    currency: 'INR',
-    receipt: String(payment._id),
-    notes: { paymentId: String(payment._id), shopId: String(req.shop._id), plan: q.plan.name },
-  });
+  let order;
+  try {
+    // breaker: if Razorpay is down, fail in ms with a clear message instead of hanging
+    order = await callExternal('razorpay', () => razorpay().orders.create({
+      amount: Math.round(q.amount * 100), // paise
+      currency: 'INR',
+      receipt: String(payment._id),
+      notes: { paymentId: String(payment._id), shopId: String(req.shop._id), plan: q.plan.name },
+    }), { timeout: 15000, retries: 1 });
+  } catch (e) {
+    await Payment.updateOne({ _id: payment._id }, { $set: { status: 'failed' } });
+    console.error('[razorpay] order create failed', e.message);
+    throw new HttpError(503, 'Payment Gateway Is Busy. Please Try Again In A Minute Or Use UPI.', 'GATEWAY_DOWN');
+  }
   payment.razorpayOrderId = order.id;
   await payment.save();
   return res.json({

@@ -1,5 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, tokens } from './api';
+import { warm } from './prefetch';
+
+// first paint of the shop dashboard: start its job list + stats together with /shop/me (no waterfall)
+export const DASHBOARD_JOBS = '/shop/jobs?view=active&limit=41';
 
 const ShopAuth = createContext(null);
 
@@ -19,6 +23,10 @@ export function ShopAuthProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    if (tokens.get('shop') && window.location.pathname.replace(/\/+$/, '') === '/dashboard') {
+      warm(DASHBOARD_JOBS, 'shop');
+      warm('/shop/stats', 'shop');
+    }
     refresh();
     const onLogout = (e) => e.detail === 'shop' && setState({ user: null, shop: null, loading: false });
     window.addEventListener('dp:logout', onLogout);

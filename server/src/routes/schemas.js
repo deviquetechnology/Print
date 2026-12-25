@@ -60,6 +60,8 @@ module.exports = {
     upiPayeeName: z.string().trim().max(60).optional(),
     // upload = customer sees price + Pay right after upload, after_print = only after the shop prints
     paymentWhen: z.enum(['upload', 'after_print']).optional(),
+    showBill: z.boolean().optional(),
+    payMethods: z.object({ upiApp: z.boolean(), qr: z.boolean(), shopQr: z.boolean(), cash: z.boolean() }).partial().optional(),
   }),
   // shopkeeper types the final amount by hand (null = go back to the rate card price)
   jobAmount: z.object({ amount: z.union([z.null(), z.coerce.number().min(0).max(100000)]) }),

@@ -37,6 +37,10 @@ const paymentSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// admin payments list (status filter, newest first) and shop payment history
+paymentSchema.index({ status: 1, createdAt: -1 });
+paymentSchema.index({ shop: 1, createdAt: -1 });
+
 // One UTR can only be used once (ignores rejected ones)
 paymentSchema.index(
   { utr: 1 },

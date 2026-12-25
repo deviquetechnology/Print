@@ -6,7 +6,7 @@ services:
     rootDir: server
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /api/health
+    healthCheckPath: /api/health/ready
     envVars:
       - key: NODE_ENV
         value: production
@@ -30,12 +30,6 @@ services:
         sync: false
       - key: IMAGEKIT_FOLDER
         value: devique-print
-      - key: CLOUDINARY_CLOUD_NAME
-        sync: false
-      - key: CLOUDINARY_API_KEY
-        sync: false
-      - key: CLOUDINARY_API_SECRET
-        sync: false
       - key: RAZORPAY_KEY_ID
         sync: false
       - key: RAZORPAY_KEY_SECRET
@@ -44,3 +38,11 @@ services:
         sync: false
       - key: SUPERADMIN_PASSWORD
         sync: false
+      - key: REDIS_URL # Render Key Value / Upstash. Required before scaling to 2+ instances
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: MONGO_POOL_SIZE
+        value: "30"
