@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { ArrowLeft, ArrowRight, Download, Eraser, KeyRound, Printer, RotateCcw, RotateCw, Square, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Eraser, Eye, KeyRound, Printer, RotateCcw, RotateCw, Square, Trash2, Undo2, X } from 'lucide-react';
 import Spinner from './Spinner';
 import { applyFilters, buildEditedPdf, openSource, parseRange, renderPage, rotateCanvas } from '../lib/pdfEngine';
 
@@ -21,6 +21,11 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
   const [o, setO] = useState({ nup: 1, bw: 'off', brightness: 0, contrast: 0, autoFix: false });
   const [maskColor, setMaskColor] = useState('black');
   const [busy, setBusy] = useState('');
+  const [preview, setPreview] = useState(null);
+
+  useEffect(() => () => {
+    if (preview?.url) URL.revokeObjectURL(preview.url);
+  }, [preview]);
 
   useEffect(() => {
     let alive = true;
@@ -63,17 +68,34 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
     setBusy(action);
     try {
       const blob = await buildEditedPdf(src, kept, { ...o, paper });
-      await onOutput(blob, action);
+      if (action === 'preview') setPreview({ blob, url: URL.createObjectURL(blob) });
+      else await onOutput(blob, action);
     } catch (e) { toast.error(e.message); } finally { setBusy(''); }
+  };
+  const outputPreview = async (action) => {
+    setBusy(action);
+    try { await onOutput(preview.blob, action); } catch (e) { toast.error(e.message); } finally { setBusy(''); }
   };
 
   return (
     <div className="fixed inset-0 z-[55] flex flex-col bg-slate-100">
+      {preview && (
+        <div className="fixed inset-0 z-[56] flex flex-col bg-slate-100">
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-3">
+            <button type="button" className="btn-outline btn-sm" onClick={() => setPreview(null)}><X size={14} /> Back To Editor</button>
+            <p className="min-w-0 flex-1 truncate text-sm font-semibold">Edited Preview · Token #{job.token} · {file.originalName}</p>
+            <button type="button" className="btn-outline btn-sm" disabled={!!busy} onClick={() => outputPreview('download')}><Download size={14} /> {busy === 'download' ? 'Saving…' : 'Save PDF'}</button>
+            <button type="button" className="btn-primary btn-sm" disabled={!!busy} onClick={() => outputPreview('print')}><Printer size={14} /> {busy === 'print' ? 'Preparing…' : 'Print'}</button>
+          </div>
+          <iframe title="Edited PDF preview" src={preview.url} className="min-h-0 flex-1 bg-white" />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-3">
         <button type="button" className="btn-outline btn-sm" onClick={onClose}><X size={14} /> Close</button>
         <p className="min-w-0 flex-1 truncate text-sm font-semibold">Edit & Print · Token #{job.token} · {file.originalName}</p>
         {src && <span className="text-xs text-ink-mute">{kept.length} Of {pages.length} Pages · {Math.ceil(kept.length / o.nup)} Sheet{Math.ceil(kept.length / o.nup) > 1 ? 's' : ''}</span>}
-        <button type="button" className="btn-outline btn-sm" disabled={!src || !!busy || !kept.length} onClick={() => build('download')}><Download size={14} /> {busy === 'download' ? 'Making…' : 'Download PDF'}</button>
+        <button type="button" className="btn-outline btn-sm" disabled={!src || !!busy || !kept.length} onClick={() => build('preview')}><Eye size={14} /> {busy === 'preview' ? 'Making…' : 'Preview PDF'}</button>
+        <button type="button" className="btn-outline btn-sm" disabled={!src || !!busy || !kept.length} onClick={() => build('download')}><Download size={14} /> {busy === 'download' ? 'Making…' : 'Save PDF'}</button>
         <button type="button" className="btn-primary btn-sm" disabled={!src || !!busy || !kept.length} onClick={() => build('print')}><Printer size={14} /> {busy === 'print' ? 'Making…' : 'Print'}</button>
       </div>
 

@@ -44,7 +44,7 @@ export async function buildPrintable(job, file, blob, { forDesktop = false } = {
   }
   if (kind === 'text') return { type: 'html', html: textPrintHtml(await blob.text(), s, paper) };
   if (kind === 'pdf') {
-    const r = await relayoutPdf(new Uint8Array(await blob.arrayBuffer()), s, paper);
+    const r = await relayoutPdf(new Uint8Array(await blob.arrayBuffer()), s, paper, file.options?.pageRange);
     return { type: 'pdf', blob: r.changed ? new Blob([r.bytes], { type: 'application/pdf' }) : blob, changed: r.changed };
   }
   return { type: 'doc' };
@@ -139,7 +139,11 @@ export async function printJobFile(job, file, { step } = {}) {
       const p = await buildPrintable(job, file, blob, { forDesktop: true });
       const data = p.type === 'pdf' ? await p.blob.arrayBuffer() : await blob.arrayBuffer();
       const r = await desktop.printFile({
-        data, mimeType: file.mimeType, name: file.originalName, options: file.options, print: file.print,
+        data,
+        mimeType: file.mimeType,
+        name: file.originalName,
+        options: p.type === 'pdf' ? { ...file.options, pageRange: '' } : file.options,
+        print: file.print,
         html: p.type === 'html' ? p.html : undefined, relaid: p.type === 'pdf' && p.changed,
       });
       if (!r?.ok) throw new Error(r?.error || 'Desktop Print Failed');

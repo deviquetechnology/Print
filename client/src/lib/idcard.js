@@ -1,3 +1,5 @@
+import { openSource, renderPage } from './pdfEngine';
+
 /**
  * ID Card Print (Aadhaar / PAN / Voter ID / DL / any 2-sided card).
  *
@@ -10,6 +12,7 @@
  * Modes:
  *   'card' -> real card size (85.6 x 54 mm), front above back, dotted cut line. For cutting + lamination.
  *   'half' -> each side fills half of the A4 page. For full-page scans / bigger, clearer copies.
+ *   Custom photo layout -> all image/PDF pages arranged on A4 with editable placement and size.
  *
  * Photos: phone rotation (EXIF) is fixed, white / plain borders around the card are trimmed,
  * and a portrait photo is turned to landscape so it fills the card box.
@@ -83,6 +86,80 @@ function trimBorders(c) {
 }
 
 const canvasJpeg = (c) => new Promise((res) => c.toBlob((b) => b.arrayBuffer().then((a) => res(new Uint8Array(a))), 'image/jpeg', 0.92));
+
+/** Rasterizes all photos and PDF pages for the interactive multi-page layout editor. */
+export async function prepareIdCardPhotos(sources, askPassword) {
+  const photos = [];
+  for (const { file, blob } of sources) {
+    let pages;
+    if (isPdf(file)) {
+      // eslint-disable-next-line no-await-in-loop
+      const src = await openSource(file, blob, askPassword);
+      if (photos.length + src.pages.length > 30) throw new Error('Photo Layout Supports Up To 30 Photos Or PDF Pages.');
+      pages = src.pages.map((_, index) => ({ index, src }));
+    } else {
+      // eslint-disable-next-line no-await-in-loop
+      const canvas = await imageToCanvas(blob);
+      pages = [{ index: 0, canvas }];
+    }
+
+    for (const page of pages) {
+      if (photos.length >= 30) throw new Error('Photo Layout Supports Up To 30 Photos Or PDF Pages.');
+      let canvas = page.canvas;
+      if (!canvas) {
+        // eslint-disable-next-line no-await-in-loop
+        canvas = await renderPage(page.src, page.index, 220);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const data = await canvasJpeg(canvas);
+      photos.push({
+        id: `${file._id}-${page.index}`,
+        fileId: file._id,
+        name: isPdf(file) ? `${file.originalName} · Page ${page.index + 1}` : file.originalName,
+        width: canvas.width,
+        height: canvas.height,
+        bytes: data,
+        previewUrl: canvas.toDataURL('image/jpeg', 0.85),
+      });
+    }
+  }
+  return photos;
+}
+
+/** Builds the exact A4 arrangement edited in the photo layout UI. */
+export async function buildIdCardLayoutPdf(photos, placements) {
+  const { PDFDocument } = await import('pdf-lib');
+  const out = await PDFDocument.create();
+  const pageWidth = A4[0];
+  const pageHeight = A4[1];
+  const refs = new Map();
+  const pageCount = Math.max(0, ...placements.map((item) => item.pageIndex + 1));
+
+  for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+    const page = out.addPage([pageWidth, pageHeight]);
+    for (const item of placements.filter((placement) => placement.pageIndex === pageIndex)) {
+      const photo = photos.find((entry) => entry.id === item.photoId);
+      if (!photo) continue;
+      let image = refs.get(photo.id);
+      if (!image) {
+        // eslint-disable-next-line no-await-in-loop
+        image = await out.embedJpg(photo.bytes);
+        refs.set(photo.id, image);
+      }
+      const box = { x: item.x * pageWidth, y: (1 - item.y - item.h) * pageHeight, w: item.w * pageWidth, h: item.h * pageHeight };
+      const scale = Math.min(box.w / image.width, box.h / image.height);
+      const width = image.width * scale;
+      const height = image.height * scale;
+      page.drawImage(image, {
+        x: box.x + (box.w - width) / 2,
+        y: box.y + (box.h - height) / 2,
+        width,
+        height,
+      });
+    }
+  }
+  return new Blob([await out.save()], { type: 'application/pdf' });
+}
 
 /** Draw one side (embedded image or page) inside a box, turned to match the box shape */
 function drawSide(page, side, box, cutLine, rgb) {

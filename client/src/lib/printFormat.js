@@ -63,26 +63,59 @@ pre{margin:0;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere;fo
 }
 
 /**
- * Re-lays a PDF onto the chosen paper with margins / scale / orientation.
- * Returns the original bytes when nothing needs to change or the PDF cannot be re-laid
- * (encrypted, rotated pages) so printing never breaks.
+ * Applies page selection and print layout to a PDF. If a requested page range cannot be
+ * applied, it fails instead of silently printing the entire original document.
  */
-export async function relayoutPdf(bytes, s, paperSize) {
+function pageIndicesForRange(pageRange, pageCount) {
+  const range = String(pageRange || '').trim();
+  if (!range) return Array.from({ length: pageCount }, (_, i) => i);
+
+  const selected = new Set();
+  range.split(',').forEach((part) => {
+    const match = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!match) return;
+    const first = Number(match[1]);
+    const last = Number(match[2] || first);
+    for (let page = Math.max(1, Math.min(first, last)); page <= Math.min(pageCount, Math.max(first, last)); page += 1) {
+      selected.add(page - 1);
+    }
+  });
+  return Array.from({ length: pageCount }, (_, i) => i).filter((i) => selected.has(i));
+}
+
+export async function relayoutPdf(bytes, s, paperSize, pageRange = '') {
+  const hasRange = !!String(pageRange || '').trim();
   try {
     const { PDFDocument } = await import('pdf-lib');
     const src = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
     const pages = src.getPages();
-    if (!pages.length || pages.some((p) => (p.getRotation().angle || 0) % 360 !== 0)) return { bytes, changed: false };
+    const indices = pageIndicesForRange(pageRange, pages.length);
+    if (hasRange && !indices.length) throw new Error('Page Range Does Not Match Any Pages');
+    const selectionChanged = indices.length !== pages.length;
+    const hasRotatedPages = pages.some((p) => (p.getRotation().angle || 0) % 360 !== 0);
+    if (!pages.length) return { bytes, changed: false };
+    if (hasRotatedPages) {
+      if (!selectionChanged) return { bytes, changed: false };
+      const selectedPdf = await PDFDocument.create();
+      (await selectedPdf.copyPages(src, indices)).forEach((page) => selectedPdf.addPage(page));
+      return { bytes: await selectedPdf.save(), changed: true };
+    }
     const [pw, ph] = (PAPER_MM[paperSize] || PAPER_MM.A4).map((v) => v * MM_TO_PT);
-    const sameSize = pages.every((p) => {
+    const sameSize = indices.every((i) => {
+      const p = pages[i];
       const { width, height } = p.getSize();
       const [a, b] = width > height ? [ph, pw] : [pw, ph];
       return Math.abs(width - a) / a < 0.03 && Math.abs(height - b) / b < 0.03;
     });
-    if (isDefaultPrint(s) && sameSize) return { bytes, changed: false };
+    if (isDefaultPrint(s) && sameSize) {
+      if (!selectionChanged) return { bytes, changed: false };
+      const selectedPdf = await PDFDocument.create();
+      (await selectedPdf.copyPages(src, indices)).forEach((page) => selectedPdf.addPage(page));
+      return { bytes: await selectedPdf.save(), changed: true };
+    }
 
     const out = await PDFDocument.create();
-    const embedded = await out.embedPdf(src, src.getPageIndices());
+    const embedded = await out.embedPdf(src, indices);
     const m = (MARGINS_MM[s.margin] ?? MARGINS_MM.normal) * MM_TO_PT;
     embedded.forEach((emb) => {
       const landscape = s.orientation === 'auto' ? emb.width > emb.height : s.orientation === 'landscape';
@@ -95,7 +128,9 @@ export async function relayoutPdf(bytes, s, paperSize) {
       page.drawPage(emb, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
     });
     return { bytes: await out.save(), changed: true };
-  } catch {
+  } catch (e) {
+    if (e?.message === 'Page Range Does Not Match Any Pages') throw e;
+    if (hasRange) throw new Error('Could Not Apply Page Range To This PDF. Please Check The Range And Try Again.');
     return { bytes, changed: false };
   }
 }

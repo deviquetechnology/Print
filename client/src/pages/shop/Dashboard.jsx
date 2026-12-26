@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
@@ -9,6 +9,7 @@ import { enablePush, showLocal, isIos, isStandalone } from '../../lib/push';
 import { bytes, fileKind, inr, timeAgo } from '../../lib/format';
 import { buildPrintable, desktop, endPrintSession, fetchJobFile, printInIframe, printJobFile, waitForPrintEnd } from '../../lib/print';
 import PdfStudio from '../../components/PdfStudio';
+import IdCardLayoutEditor from '../../components/IdCardLayoutEditor';
 import { buildPassportSheet, isImageFile, isPdfFile } from '../../lib/pdfEngine';
 import { buildIdCardPdf, idCardFiles, looksLikeIdCard, pdfIsFullPage } from '../../lib/idcard';
 import { PRINT_DEFAULTS, printSummary } from '../../lib/printFormat';
@@ -203,21 +204,32 @@ function EditFileModal({ job, file, defaults, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!file) return;
-    setO({ ...file.options });
+    setO({
+      copies: 1,
+      paperSize: 'A4',
+      color: 'bw',
+      sides: 'single',
+      pageRange: '',
+      ...file.options,
+      copies: Math.min(500, Math.max(1, Number(file.options?.copies) || 1)),
+      pageRange: String(file.options?.pageRange || ''),
+    });
     const ov = {};
-    Object.keys(PRINT_DEFAULTS).forEach((k) => { if (file.printSettings?.[k] !== null && file.printSettings?.[k] !== undefined) ov[k] = file.printSettings[k]; });
+    Object.keys(PRINT_DEFAULTS).forEach((k) => {
+      ov[k] = file.printSettings?.[k] ?? null;
+    });
     setPs(ov);
   }, [file]);
   if (!file || !o) return null;
   const set = (patch) => setO({ ...o, ...patch });
-  const save = async () => {
+  const save = async (previewAfterSave = false) => {
     setBusy(true);
     try {
       const printSettings = {};
       Object.keys(PRINT_DEFAULTS).forEach((k) => { printSettings[k] = ps[k] ?? null; });
       const r = await api(`/shop/jobs/${job._id}/files/${file._id}`, { method: 'PATCH', auth: 'shop', body: { options: o, printSettings } });
       toast.success(r.priceChanged && r.job.amount !== null ? `Saved · New Price ${inr(r.job.amount)}` : 'Print Options Saved');
-      onSaved(r.job);
+      onSaved(r.job, file._id, previewAfterSave);
     } catch (e) {
       toast.error(e.message);
     } finally {
@@ -256,9 +268,10 @@ function EditFileModal({ job, file, defaults, onClose, onSaved }) {
           <PrintSettingsFields value={ps} onChange={setPs} allowDefault defaults={defaults} />
           <p className="mt-2 text-xs text-ink-mute">Font Size And Line Height Apply To Text Files. Margins, Scale And Orientation Apply To Photos, Text And PDFs. Word Files Print With Their Own Formatting.</p>
         </div>
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="btn-outline" onClick={onClose}>Cancel</button>
-          <button type="button" className="btn-primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save Changes'}</button>
+          <button type="button" className="btn-outline" onClick={() => save(false)} disabled={busy}>{busy ? 'Saving…' : 'Save Changes'}</button>
+          <button type="button" className="btn-primary" onClick={() => save(true)} disabled={busy}>{busy ? 'Saving…' : 'Save & Preview'}</button>
         </div>
       </div>
     </Modal>
@@ -318,8 +331,10 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
     }
   });
   const [idOpen, setIdOpen] = useState(false);
+  const [idLayoutOpen, setIdLayoutOpen] = useState(false);
   const [studioFile, setStudioFile] = useState(null);
   const [passportFile, setPassportFile] = useState(null);
+  const cardFiles = useMemo(() => idCardFiles(job), [job.files]);
   const getStudioBlob = useCallback(() => fetchJobFile(job._id, studioFile._id), [job._id, studioFile]);
   /** print or download a PDF made in the studio / passport / ID card tools */
   const outputPdf = async (blob, action, name, doneFiles) => {
@@ -336,7 +351,7 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
   const idJob = looksLikeIdCard(job);
   const printIdCard = (opts) => act('idcard', async () => {
     setIdOpen(false);
-    const files = idCardFiles(job);
+    const files = cardFiles;
     const sources = await Promise.all(files.map(async (file) => ({ file, blob: await fetchJobFile(job._id, file._id) })));
     const blob = await buildIdCardPdf(sources, opts);
     if (opts.download) {
@@ -346,6 +361,12 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
       return;
     }
     await printInIframe({ type: 'pdf', blob }, { jobId: job._id, title: `Token #${job.token} · ID Card (Front + Back)` });
+    const reason = await waitForPrintEnd(job._id);
+    if (reason === 'afterprint') files.forEach((f) => onFilePrinted(job, f));
+  });
+  const printPhotoLayout = (blob, files) => act('idcard-layout', async () => {
+    setIdLayoutOpen(false);
+    await printInIframe({ type: 'pdf', blob }, { jobId: job._id, title: `Token #${job.token} · Custom Photo Layout` });
     const reason = await waitForPrintEnd(job._id);
     if (reason === 'afterprint') files.forEach((f) => onFilePrinted(job, f));
   });
@@ -397,7 +418,9 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
 
   return (
     <>
-    <IdCardModal open={idOpen} job={job} onClose={() => setIdOpen(false)} onPrint={printIdCard} />
+    <IdCardModal open={idOpen} job={job} onClose={() => setIdOpen(false)} onPrint={printIdCard}
+      onCustomLayout={() => { setIdOpen(false); setIdLayoutOpen(true); }} />
+    {idLayoutOpen && <IdCardLayoutEditor job={job} files={cardFiles} onClose={() => setIdLayoutOpen(false)} onPrint={printPhotoLayout} />}
     {studioFile && (
       <PdfStudio job={job} file={studioFile} getBlob={getStudioBlob} paper={studioFile.options?.paperSize || 'A4'}
         onClose={() => setStudioFile(null)}
@@ -512,7 +535,7 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
 });
 
 /** Aadhaar / PAN / any card: front + back on one sheet */
-function IdCardModal({ open, job, onClose, onPrint }) {
+function IdCardModal({ open, job, onClose, onPrint, onCustomLayout }) {
   const [mode, setMode] = useState('card');
   const [copies, setCopies] = useState(1);
   // a PDF is often a full A4 scan -> half page reads better; photos -> real card size
@@ -528,7 +551,10 @@ function IdCardModal({ open, job, onClose, onPrint }) {
   return (
     <Modal open={open} onClose={onClose} title={`ID Card Print · Token #${job.token}`}>
       <div className="space-y-4">
-        <p className="text-sm text-ink-soft">Front + Back On One A4 Page. Uses {Math.min(2, pdfPages)} Side{pdfPages > 1 ? 's' : ''} From: {files.map((f) => f.originalName).join(', ')}</p>
+        <p className="text-sm text-ink-soft">Traditional Front + Back Layout Uses Up To 2 Sides. To Arrange All Photos, Choose Custom Layout.</p>
+        <button type="button" className="btn-soft w-full" onClick={onCustomLayout} disabled={!files.length}>
+          <SlidersHorizontal size={15} /> Arrange All Photos · Choose Per-Page Count
+        </button>
         {pdfPages < 2 && <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800">Only One Side Found. Ask The Customer For The Back Side Too, Or Print Just The Front.</p>}
         <div className="grid gap-2 sm:grid-cols-2">
           <Opt v="card" title="Card Size (Cut & Laminate)" sub="Real 86 × 54 mm, Cut Lines Added" />
@@ -725,11 +751,12 @@ export default function Dashboard() {
       toast.error(e.message);
     }
   };
-  const onSavedEdit = (job) => {
+  const onSavedEdit = (job, fileId, previewAfterSave) => {
     setEdit({ job: null, file: null });
     setJobs((list) => list?.map((j) => (j._id === job._id ? job : j)));
     // keep the preview in sync if it is open for this job
     setPreview((p) => (p.job?._id === job._id ? { job, file: job.files.find((f) => f._id === p.file._id) } : p));
+    if (previewAfterSave) setPreview({ job, file: job.files.find((f) => f._id === fileId) });
     load();
   };
 
