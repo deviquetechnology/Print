@@ -5,18 +5,17 @@
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'feature_test_secret_which_is_long_enough_123';
 process.env.STORAGE_DRIVER = 'memory';
-process.env.BREVO_API_KEY = 'feature_brevo_key';
+process.env.BREVO_SMTP_USER = 'feature_smtp_user';
+process.env.BREVO_SMTP_KEY = 'feature_smtp_key';
 process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
-const nativeFetch = global.fetch;
+const nodemailer = require('nodemailer');
 let lastOtp;
-global.fetch = async (url, options) => {
-  if (String(url).startsWith('https://api.brevo.com/v3/smtp/email')) {
-    const body = JSON.parse(options.body);
-    lastOtp = /code is (\d{6})/i.exec(body.textContent)?.[1];
-    return new Response(null, { status: 201 });
-  }
-  return nativeFetch(url, options);
-};
+nodemailer.createTransport = () => ({
+  sendMail: async (message) => {
+    lastOtp = /code is (\d{6})/i.exec(`${message.text} ${message.html}`)?.[1];
+    return { accepted: [message.to], rejected: [] };
+  },
+});
 const webpush = require('web-push');
 const keys = webpush.generateVAPIDKeys();
 process.env.VAPID_PUBLIC_KEY = keys.publicKey;

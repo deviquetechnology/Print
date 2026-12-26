@@ -3,6 +3,7 @@
  *   npm run smoke
  * - MongoDB: mongodb-memory-server (in-memory)
  * - Storage: mocked with the in-memory storage driver
+ * - SMTP email: mocked Nodemailer transport
  * - Razorpay: orders.create mocked, signatures computed with a test secret
  */
 process.env.NODE_ENV = 'test';
@@ -13,25 +14,24 @@ process.env.RAZORPAY_KEY_SECRET = 'smoke_key_secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'smoke_webhook_secret';
 process.env.SUPERADMIN_PASSWORD = 'ChangeMe@123';
 process.env.PUBLIC_WEB_URL = 'http://localhost:5173';
-process.env.BREVO_API_KEY = 'smoke_brevo_key';
+process.env.BREVO_SMTP_USER = 'smoke_smtp_user';
+process.env.BREVO_SMTP_KEY = 'smoke_smtp_key';
 process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
 
 const crypto = require('crypto');
 const assert = require('assert/strict');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
-const nativeFetch = global.fetch;
+const nodemailer = require('nodemailer');
 let lastOtp;
 let otpEmailsSent = 0;
-global.fetch = async (url, options) => {
-  if (String(url).startsWith('https://api.brevo.com/v3/smtp/email')) {
-    const body = JSON.parse(options.body);
-    lastOtp = /code is (\d{6})/i.exec(body.textContent)?.[1];
+nodemailer.createTransport = () => ({
+  sendMail: async (message) => {
+    lastOtp = /code is (\d{6})/i.exec(`${message.text} ${message.html}`)?.[1];
     otpEmailsSent += 1;
-    return new Response(null, { status: 201 });
-  }
-  return nativeFetch(url, options);
-};
+    return { accepted: [message.to], rejected: [] };
+  },
+});
 
 let passed = 0;
 const step = async (name, fn) => {
