@@ -228,7 +228,7 @@ export async function buildEditedPdf(src, pages, opts = {}) {
       if (filters) c = applyFilters(c, opts);
       // eslint-disable-next-line no-await-in-loop
       const img = await out.embedJpg(await toJpeg(c));
-      sheet.drawImage(img, box);
+      sheet.drawImage(img, { x: box.x, y: box.y, width: box.w, height: box.h });
     } else {
       // eslint-disable-next-line no-await-in-loop
       const [emb] = await out.embedPdf(srcDoc, [p.index]);

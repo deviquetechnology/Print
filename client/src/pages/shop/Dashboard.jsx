@@ -204,15 +204,14 @@ function EditFileModal({ job, file, defaults, onClose, onSaved }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     if (!file) return;
+    const { copies, pageRange, ...options } = file.options || {};
     setO({
-      copies: 1,
       paperSize: 'A4',
       color: 'bw',
       sides: 'single',
-      pageRange: '',
-      ...file.options,
-      copies: Math.min(500, Math.max(1, Number(file.options?.copies) || 1)),
-      pageRange: String(file.options?.pageRange || ''),
+      ...options,
+      copies: Math.min(500, Math.max(1, Number(copies) || 1)),
+      pageRange: String(pageRange || ''),
     });
     const ov = {};
     Object.keys(PRINT_DEFAULTS).forEach((k) => {
@@ -334,6 +333,10 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
   const [idLayoutOpen, setIdLayoutOpen] = useState(false);
   const [studioFile, setStudioFile] = useState(null);
   const [passportFile, setPassportFile] = useState(null);
+  const [passportPreview, setPassportPreview] = useState(null);
+  useEffect(() => () => {
+    if (passportPreview?.url) URL.revokeObjectURL(passportPreview.url);
+  }, [passportPreview]);
   const cardFiles = useMemo(() => idCardFiles(job), [job.files]);
   const getStudioBlob = useCallback(() => fetchJobFile(job._id, studioFile._id), [job._id, studioFile]);
   /** print or download a PDF made in the studio / passport / ID card tools */
@@ -430,13 +433,37 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
           await outputPdf(blob, action, `Token-${job.token}-${f.originalName.replace(/\.[^.]+$/, '')}-edited.pdf`, [f]);
         }} />
     )}
-    <PassportModal file={passportFile} job={job} onClose={() => setPassportFile(null)}
-      onMake={(opts) => act('passport', async () => {
+    <PassportModal file={passportFile} job={job} busy={!!busy} onClose={() => setPassportFile(null)}
+      onMake={(opts, action) => act('passport', async () => {
         const f = passportFile;
-        setPassportFile(null);
         const blob = await buildPassportSheet(await fetchJobFile(job._id, f._id), opts);
-        await outputPdf(blob, opts.download ? 'download' : 'print', `Token-${job.token}-Passport-Photos.pdf`, [f]);
+        if (action === 'preview') {
+          setPassportPreview({ blob, url: URL.createObjectURL(blob), file: f });
+          return;
+        }
+        setPassportFile(null);
+        await outputPdf(blob, action, `Token-${job.token}-Passport-Photos.pdf`, [f]);
       })} />
+    {passportPreview && (
+      <div className="fixed inset-0 z-[70] flex flex-col bg-slate-100">
+        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-3">
+          <button type="button" className="btn-outline btn-sm" onClick={() => {
+            setPassportPreview(null);
+          }}><ArrowLeft size={14} /> Back To Options</button>
+          <p className="min-w-0 flex-1 truncate text-sm font-semibold">Passport Photo Preview · Token #{job.token}</p>
+          <button type="button" className="btn-outline btn-sm" disabled={!!busy} onClick={() => act('passport-preview-download', async () => {
+            await outputPdf(passportPreview.blob, 'download', `Token-${job.token}-Passport-Photos.pdf`, [passportPreview.file]);
+          })}><Download size={14} /> Download PDF</button>
+          <button type="button" className="btn-primary btn-sm" disabled={!!busy} onClick={() => act('passport-preview-print', async () => {
+            const current = passportPreview;
+            setPassportFile(null);
+            setPassportPreview(null);
+            await outputPdf(current.blob, 'print', `Token-${job.token}-Passport-Photos.pdf`, [current.file]);
+          })}><Printer size={14} /> {busy === 'passport-preview-print' ? 'Preparing…' : 'Print This PDF'}</button>
+        </div>
+        <iframe title="Passport photo PDF preview" src={passportPreview.url} className="min-h-0 flex-1 bg-white" />
+      </div>
+    )}
     <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97 }}
       id={`job-${job._id}`} tabIndex={-1}
       className={`card overflow-hidden outline-none focus:ring-4 focus:ring-brand-200 ${job.status === 'pending' && live ? 'ring-2 ring-amber-200' : ''}`}>
@@ -854,13 +881,13 @@ export default function Dashboard() {
 }
 
 /** Passport photo sheet from one photo */
-function PassportModal({ file, job, onClose, onMake }) {
+function PassportModal({ file, job, busy, onClose, onMake }) {
   const [count, setCount] = useState(8);
   const [size, setSize] = useState('35x45');
   const [rotate, setRotate] = useState(0);
   const [border, setBorder] = useState(true);
   const [autoFix, setAutoFix] = useState(true);
-  const opts = (download) => ({ count, size: size.split('x').map(Number), rotate, border, autoFix, download });
+  const opts = () => ({ count, size: size.split('x').map(Number), rotate, border, autoFix });
   return (
     <Modal open={!!file} onClose={onClose} title={`Passport Photos · Token #${job.token}`}>
       <div className="space-y-4">
@@ -888,8 +915,9 @@ function PassportModal({ file, job, onClose, onMake }) {
         </div>
         <p className="text-xs text-ink-mute">Photo Is Centre-Cropped To The Size. Print At 100% / Actual Size On Photo Paper.</p>
         <div className="flex justify-end gap-2">
-          <button type="button" className="btn-outline" onClick={() => onMake(opts(true))}><Download size={16} /> Download PDF</button>
-          <button type="button" className="btn-primary" onClick={() => onMake(opts(false))}><Printer size={16} /> Print</button>
+          <button type="button" className="btn-outline" disabled={busy} onClick={() => onMake(opts(), 'preview')}><Eye size={16} /> Preview PDF</button>
+          <button type="button" className="btn-outline" disabled={busy} onClick={() => onMake(opts(), 'download')}><Download size={16} /> Download PDF</button>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => onMake(opts(), 'print')}><Printer size={16} /> Print</button>
         </div>
       </div>
     </Modal>
