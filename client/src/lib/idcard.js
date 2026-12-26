@@ -1,4 +1,4 @@
-import { openSource, renderPage } from './pdfEngine';
+import { openSource, renderPage, rotateCanvas } from './pdfEngine';
 
 /**
  * ID Card Print (Aadhaar / PAN / Voter ID / DL / any 2-sided card).
@@ -140,11 +140,22 @@ export async function buildIdCardLayoutPdf(photos, placements) {
     for (const item of placements.filter((placement) => placement.pageIndex === pageIndex)) {
       const photo = photos.find((entry) => entry.id === item.photoId);
       if (!photo) continue;
-      let image = refs.get(photo.id);
+      const rotation = ((item.rotation || 0) % 360 + 360) % 360;
+      const refKey = `${photo.id}-${rotation}`;
+      let image = refs.get(refKey);
       if (!image) {
+        let data = photo.bytes;
+        if (rotation) {
+          const bitmap = await createImageBitmap(new Blob([photo.bytes], { type: 'image/jpeg' }));
+          const canvas = document.createElement('canvas');
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          canvas.getContext('2d').drawImage(bitmap, 0, 0);
+          data = await canvasJpeg(rotateCanvas(canvas, rotation));
+        }
         // eslint-disable-next-line no-await-in-loop
-        image = await out.embedJpg(photo.bytes);
-        refs.set(photo.id, image);
+        image = await out.embedJpg(data);
+        refs.set(refKey, image);
       }
       const box = { x: item.x * pageWidth, y: (1 - item.y - item.h) * pageHeight, w: item.w * pageWidth, h: item.h * pageHeight };
       const scale = Math.min(box.w / image.width, box.h / image.height);

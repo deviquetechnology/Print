@@ -18,7 +18,7 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
   const [thumbs, setThumbs] = useState({});
   const [sel, setSel] = useState(0);
   const [range, setRange] = useState('');
-  const [o, setO] = useState({ nup: 1, bw: 'off', brightness: 0, contrast: 0, autoFix: false });
+  const [o, setO] = useState({ nup: 1, paperOrientation: 'keep', bw: 'off', brightness: 0, contrast: 0, autoFix: false });
   const [maskColor, setMaskColor] = useState('black');
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState(null);
@@ -165,6 +165,16 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
               <div className="grid grid-cols-3 gap-1.5">
                 {[1, 2, 4].map((n) => <button type="button" key={n} className={`btn-sm ${o.nup === n ? 'btn-primary' : 'btn-outline'}`} onClick={() => setO({ ...o, nup: n })}>{n} Per Sheet</button>)}
               </div>
+            </section>
+            <section>
+              <label className="label">Paper Orientation After Rotation</label>
+              <select className="input" value={o.paperOrientation} onChange={(e) => setO({ ...o, paperOrientation: e.target.value })}>
+                <option value="keep">Keep Original Page Direction</option>
+                <option value="auto">Auto · Match Rotated Photo</option>
+                <option value="portrait">Portrait · Keep Page Upright</option>
+                <option value="landscape">Landscape</option>
+              </select>
+              <p className="mt-1 text-xs text-ink-mute">Keep Original prevents rotation from auto-changing the sheet direction. All modes fit the full photo without cropping.</p>
             </section>
             <section>
               <p className="label">Mask / Hide (Drag On The Page)</p>

@@ -212,8 +212,12 @@ export async function buildEditedPdf(src, pages, opts = {}) {
     const base = src.pages[p.index];
     const fw = r % 180 ? base.h : base.w; const fh = r % 180 ? base.w : base.h; // final (rotated) size
     if (!sheet || slotIdx >= slotList.length) {
-      // sheet direction: 1-up follows the page, 2-up = landscape, 4-up = portrait
-      const land = nup === 2 || (nup === 1 && fw > fh);
+      // Keep Original follows the source page before user rotation; Auto follows its rotated direction.
+      const autoLandscape = nup === 2 || (nup === 1 && fw > fh);
+      const originalLandscape = nup === 2 || (nup === 1 && base.w > base.h);
+      const land = opts.paperOrientation === 'landscape'
+        || (opts.paperOrientation === 'auto' ? autoLandscape
+          : opts.paperOrientation === 'portrait' ? false : originalLandscape);
       const [W, H] = land ? [ph, pw] : [pw, ph];
       sheet = out.addPage([W, H]); slotList = slots(nup, W, H, margin); slotIdx = 0;
     }
