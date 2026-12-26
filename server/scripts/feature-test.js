@@ -5,6 +5,18 @@
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'feature_test_secret_which_is_long_enough_123';
 process.env.STORAGE_DRIVER = 'memory';
+process.env.BREVO_API_KEY = 'feature_brevo_key';
+process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
+const nativeFetch = global.fetch;
+let lastOtp;
+global.fetch = async (url, options) => {
+  if (String(url).startsWith('https://api.brevo.com/v3/smtp/email')) {
+    const body = JSON.parse(options.body);
+    lastOtp = /code is (\d{6})/i.exec(body.textContent)?.[1];
+    return new Response(null, { status: 201 });
+  }
+  return nativeFetch(url, options);
+};
 const webpush = require('web-push');
 const keys = webpush.generateVAPIDKeys();
 process.env.VAPID_PUBLIC_KEY = keys.publicKey;
@@ -36,7 +48,14 @@ const step = async (name, fn) => { await fn(); pass += 1; console.log(`  ✔ ${n
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : null };
   };
-  const reg = async (email, shopName) => (await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@1234' } })).data;
+  const reg = async (email, shopName) => {
+    const challenge = await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@1234' } });
+    assert.equal(challenge.status, 202);
+    assert.match(lastOtp || '', /^\d{6}$/);
+    const verified = await call('POST', '/auth/register/verify', { body: { email, otp: lastOtp } });
+    assert.equal(verified.status, 201);
+    return verified.data;
+  };
   const a = await reg('dhananjay@shop.in', 'Dhananjay Xerox');
   const b = await reg('second@shop.in', 'Second Xerox');
   await models.Shop.updateMany({}, { $set: { subscriptionEndsAt: new Date(Date.now() + 864e5) } });

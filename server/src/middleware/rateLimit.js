@@ -46,6 +46,9 @@ module.exports = {
     (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`),
   // per IP only: stops one IP trying many different emails (credential stuffing)
   authIpLimiter: make('authip', 15, 100, 'Too Many Login Attempts From Your Network. Please Try After 15 Minutes.'),
+  emailOtpIpLimiter: make('emailotp-ip', 15, 30, 'Too Many Verification Requests From Your Network. Please Try Later.'),
+  emailOtpLimiter: make('emailotp', 15, 10, 'Too Many Verification Requests For This Email. Please Try Later.',
+    (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`),
   uploadLimiter: make('upload', 15, 300, 'Too Many Uploads. Please Try After Some Time.',
     (req) => `${clientIp(req)}|${String(req.params.slug || req.params.id || '').toLowerCase().slice(0, 80)}`),
   paymentLimiter: make('pay', 15, 30, 'Too Many Payment Requests. Please Try After Some Time.'),

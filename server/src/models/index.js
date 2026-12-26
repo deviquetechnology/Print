@@ -11,4 +11,6 @@ module.exports = {
   Setting: require('./Setting'),
   UploadLock: require('./UploadLock'),
   PushSub: require('./PushSub'),
+  PendingRegistration: require('./PendingRegistration'),
+  PasswordResetOtp: require('./PasswordResetOtp'),
 };

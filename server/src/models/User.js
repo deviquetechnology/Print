@@ -10,6 +10,7 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ['superadmin', 'shopkeeper'], required: true },
     shop: { type: mongoose.Schema.Types.ObjectId, ref: 'Shop' },
     active: { type: Boolean, default: true },
+    emailVerifiedAt: Date,
     lastLoginAt: Date,
     // bumped on password change / admin logout-all: every older JWT stops working
     tokenVersion: { type: Number, default: 0 },
