@@ -399,6 +399,17 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
       onChanged();
     });
   };
+  const deleteFile = (file) => {
+    const confirmation = job.files.length === 1
+      ? `Delete Job #${job.token} And Its Files?`
+      : `Delete "${file.originalName}" From Job #${job.token}?`;
+    if (!window.confirm(confirmation)) return;
+    act(`delete-${file._id}`, async () => {
+      const result = await api(`/shop/jobs/${job._id}/files/${file._id}`, { method: 'DELETE', auth: 'shop' });
+      toast.success(result.jobDeleted ? 'Job Deleted' : 'File Deleted');
+      onChanged();
+    });
+  };
   const live = job.downloadable;
   const pay = job.payment || { status: 'none' };
   const setPayment = (status) => act(`pay-${status}`, async () => {
@@ -520,6 +531,7 @@ const JobCard = memo(function JobCard({ job, onChanged, onPreview, onEdit, onSho
                 <button type="button" title="Preview" className="btn-outline btn-sm" onClick={() => onPreview(job, f)}><Eye size={14} /></button>
                 <button type="button" title="Print" className="btn-outline btn-sm" onClick={() => doPrint(f)} disabled={!!busy}><Printer size={14} /></button>
                 <button type="button" title="Download" className="btn-outline btn-sm" onClick={() => act(`dl-${f._id}`, () => downloadBlob(`/shop/jobs/${job._id}/files/${f._id}?download=1`, 'shop', f.originalName))}><Download size={14} /></button>
+                <button type="button" title="Delete File" className="btn-outline btn-sm" onClick={() => deleteFile(f)} disabled={!!busy}><Trash2 size={14} /></button>
               </div>
             ) : <span className="text-xs text-ink-mute">File Deleted</span>}
           </div>

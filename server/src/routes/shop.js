@@ -218,6 +218,36 @@ router.patch('/jobs/:id/files/:fileId', validate(S.jobFileEdit), asyncHandler(as
   res.json({ job: jobView(job, req.shop), priceChanged: before !== job.amount });
 }));
 
+router.delete('/jobs/:id/files/:fileId', asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (!job.isDownloadable()) throw new HttpError(410, 'Job Has Expired', 'EXPIRED');
+  const file = job.files.id(req.params.fileId);
+  if (!file) throw new HttpError(404, 'File Not Found', 'NOT_FOUND');
+
+  if (job.files.length === 1) {
+    const ok = await deleteJobFiles(job);
+    job.filesDeleted = ok;
+    job.status = 'deleted';
+    await job.save();
+    jobChanged(job, 'status');
+    return res.json({ ok: true, jobDeleted: true });
+  }
+
+  await storage.destroy(file);
+  job.files.pull(file._id);
+  if (!job.amountManual) {
+    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+    job.amount = amount;
+    job.pricePartial = partial;
+  }
+  if (job.amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
+  if (!(job.amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
+  job.markModified('files');
+  await job.save();
+  jobChanged(job, 'file');
+  res.json({ ok: true, jobDeleted: false, job: jobView(job, req.shop) });
+}));
+
 // Shopkeeper verifies a customer payment (or marks unpaid / pay at shop)
 router.patch('/jobs/:id/payment', validate(S.jobPaymentStatus), asyncHandler(async (req, res) => {
   const job = await getJob(req);
