@@ -8,9 +8,26 @@ const { startCleanupCron, stopCleanupCron } = require('./services/cleanup');
 const models = require('./models');
 const { initRealtime, closeRealtime } = require('./services/realtime');
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function connectDBWithRetry() {
+  let delay = 1000;
+  for (;;) {
+    try {
+      await connectDB(env.mongoUri, { poolSize: env.mongoPoolSize });
+      return;
+    } catch (e) {
+      if (!/\b(ETIMEOUT|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)\b/i.test(e.message || '')) throw e;
+      console.error(`[db] MongoDB connection failed: ${e.message}. Retrying in ${delay / 1000}s.`);
+      await sleep(delay);
+      delay = Math.min(delay * 2, 30000);
+    }
+  }
+}
+
 async function main() {
   assertEnv();
-  await connectDB(env.mongoUri, { poolSize: env.mongoPoolSize });
+  await connectDBWithRetry();
   getRedis(); // connects when REDIS_URL is set
   // TTL + unique + query indexes for every model (autoIndex alone is not reliable in production)
   await Promise.all(Object.values(models).map((m) => m.syncIndexes()));
