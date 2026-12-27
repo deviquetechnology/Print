@@ -7,7 +7,7 @@
  *  - PDF:                       margins, scale, orientation, paper size. With default settings and a PDF that already
  *                               matches the paper size, the PDF prints untouched. Otherwise every page is re-laid on the
  *                               chosen paper with pdf-lib (font size / line height cannot change inside a PDF).
- *  - Word (.doc / .docx):       printed by MS Word with the document's own formatting (only copies via the desktop app).
+ *  - Word (.doc / .docx):       printed by MS Word with the document's own formatting (download and open in Word).
  */
 export const PRINT_DEFAULTS = { fontSize: 12, lineHeight: 1.5, margin: 'normal', scale: 'fit', customScale: 100, orientation: 'auto' };
 export const MARGINS_MM = { none: 0, narrow: 6.35, normal: 12.7, wide: 25.4 };

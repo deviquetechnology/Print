@@ -9,8 +9,6 @@
     "dev:client": "npm run dev --prefix client",
     "seed": "npm run seed --prefix server",
     "build:client": "npm run build --prefix client",
-    "smoke": "npm run smoke --prefix server",
-    "desktop": "npm start --prefix desktop",
-    "desktop:exe": "npm run dist --prefix desktop"
+    "smoke": "npm run smoke --prefix server"
   }
 }

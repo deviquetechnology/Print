@@ -41,9 +41,10 @@ function initRealtime(server) {
       const a = socket.handshake.auth || {};
       if (a.token) {
         const p = jwt.verify(String(a.token), env.jwtSecret, { algorithms: ['HS256'] });
-        const user = await User.findById(p.sub).lean();
+        const user = await User.findById(p.sub).select('+activeSessionId').lean();
         if (!user || !user.active) return next(new Error('UNAUTHENTICATED'));
         if ((p.tv || 0) !== (user.tokenVersion || 0)) return next(new Error('UNAUTHENTICATED'));
+        if (user.role === 'shopkeeper' && (!p.sid || p.sid !== user.activeSessionId)) return next(new Error('UNAUTHENTICATED'));
         socket.data.user = { id: String(user._id), role: user.role, shop: user.shop ? String(user.shop) : null };
         return next();
       }
@@ -62,6 +63,7 @@ function initRealtime(server) {
 
   io.on('connection', (socket) => {
     const u = socket.data.user;
+    if (u) socket.join(`user:${u.id}`);
     if (u?.role === 'shopkeeper' && u.shop) socket.join(`shop:${u.shop}`);
     if (u?.role === 'superadmin') socket.join('admin');
     if (socket.data.jobId) socket.join(`job:${socket.data.jobId}`);
@@ -106,8 +108,11 @@ function jobChanged(job, what = 'updated', extra = {}) {
   emitToShop(shopId, 'job:updated', payload);
 }
 
+// Drops every live connection of one login (new device, logout, password reset)
+const disconnectUser = (userId) => io && safe(() => io.in(`user:${userId}`).disconnectSockets(true));
+
 async function closeRealtime() {
   if (io) await new Promise((r) => io.close(() => r()));
 }
 
-module.exports = { closeRealtime, initRealtime, emitToShop, emitToJob, emitToAdmin, jobChanged };
+module.exports = { disconnectUser, closeRealtime, initRealtime, emitToShop, emitToJob, emitToAdmin, jobChanged };

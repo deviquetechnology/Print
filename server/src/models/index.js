@@ -5,6 +5,7 @@ module.exports = {
   Subscription: require('./Subscription'),
   Payment: require('./Payment'),
   Coupon: require('./Coupon'),
+  CouponUse: require('./CouponUse'),
   ActivationCode: require('./ActivationCode'),
   Job: require('./Job'),
   Counter: require('./Counter'),
@@ -13,4 +14,7 @@ module.exports = {
   PushSub: require('./PushSub'),
   PendingRegistration: require('./PendingRegistration'),
   PasswordResetOtp: require('./PasswordResetOtp'),
+  SupportThread: require('./SupportThread'),
+  LoginChallenge: require('./LoginChallenge'),
+  AuthEvent: require('./AuthEvent'),
 };

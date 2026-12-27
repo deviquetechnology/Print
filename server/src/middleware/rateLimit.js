@@ -52,6 +52,8 @@ module.exports = {
   uploadLimiter: make('upload', 15, 300, 'Too Many Uploads. Please Try After Some Time.',
     (req) => `${clientIp(req)}|${String(req.params.slug || req.params.id || '').toLowerCase().slice(0, 80)}`),
   paymentLimiter: make('pay', 15, 30, 'Too Many Payment Requests. Please Try After Some Time.'),
+  // IP only: changing the order id in the URL does not reset this one
+  customerPayIpLimiter: make('custpay-ip', 15, 200, 'Too Many Payment Requests. Please Try After Some Time.'),
   captchaLimiter: make('captcha', 5, 60, 'Too Many Captcha Requests. Please Wait A Minute.'),
   // customer status polling (every 10s) x many phones on one Wi-Fi + shop dashboard
   apiLimiter: make('api', 1, 2000, 'Too Many Requests.'),

@@ -14,6 +14,15 @@ const userSchema = new mongoose.Schema(
     lastLoginAt: Date,
     // bumped on password change / admin logout-all: every older JWT stops working
     tokenVersion: { type: Number, default: 0 },
+    activeSessionId: { type: String, select: false, default: null },
+    lastLoginDevice: {
+      ip: { type: String, maxlength: 64, default: '' },
+      browser: { type: String, maxlength: 80, default: 'Unknown browser' },
+      device: { type: String, maxlength: 80, default: 'Unknown device' },
+      location: { type: String, maxlength: 120, default: 'Location unavailable' },
+      userAgent: { type: String, maxlength: 300, default: '' },
+      at: Date,
+    },
   },
   { timestamps: true }
 );
@@ -29,6 +38,7 @@ userSchema.set('toJSON', {
     delete ret.passwordHash;
     delete ret.__v;
     delete ret.tokenVersion;
+    delete ret.activeSessionId;
     return ret;
   },
 });

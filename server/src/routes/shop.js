@@ -3,17 +3,19 @@ const QRCode = require('qrcode');
 const S = require('./schemas');
 const { validate } = require('../utils/validate');
 const { asyncHandler, HttpError } = require('../utils/http');
-const { istDateString } = require('../utils/time');
+const crypto = require('crypto');
+const { istDateString, addHours, addDays } = require('../utils/time');
 const { requireAuth, requireRole, loadShop, requireNotSuspended, requireActiveSubscription } = require('../middleware/auth');
-const { Job } = require('../models');
+const { Job, Counter } = require('../models');
 const storage = require('../services/storage');
 const { deleteJobFiles } = require('../services/cleanup');
 const { publicShop } = require('./auth');
 const { env } = require('../config/env');
-const { imageUpload, verifyMagic } = require('../middleware/upload');
+const { imageUpload, jobUpload, verifyMagic, cleanupTemp } = require('../middleware/upload');
 const P = require('../services/jobPricing');
-const { jobChanged } = require('../services/realtime');
+const { jobChanged, emitToShop } = require('../services/realtime');
 const push = require('../services/push');
+const { countPagesPooled } = require('../services/pagePool');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('shopkeeper'), loadShop);
@@ -111,6 +113,65 @@ router.put('/print-defaults', requireNotSuspended, validate(S.printSettings.part
 
 // ---- everything below needs an active subscription ----
 router.use(requireNotSuspended, requireActiveSubscription);
+
+// Shopkeeper-created walk-in order: files are private and use the same retention, price and print pipeline.
+router.post('/jobs/manual', cleanupTemp, jobUpload.array('files', env.maxFilesPerJob), verifyMagic, validate(S.jobCreate), asyncHandler(async (req, res) => {
+  const files = req.files || [];
+  if (!files.length) throw new HttpError(400, 'Please Select At Least One File', 'NO_FILES');
+  let rawOptions;
+  try { rawOptions = JSON.parse(req.body.options || '[]'); }
+  catch { throw new HttpError(400, 'Invalid Print Options', 'BAD_OPTIONS'); }
+  if (!Array.isArray(rawOptions)) rawOptions = [];
+  const options = files.map((_file, i) => {
+    const parsed = S.printOptions.safeParse(rawOptions[i] || {});
+    if (!parsed.success) throw new HttpError(400, `File ${i + 1}: ${parsed.error.issues[0].message}`, 'BAD_OPTIONS');
+    return parsed.data;
+  });
+
+  const counted = [];
+  for (const [i, file] of files.entries()) {
+    // eslint-disable-next-line no-await-in-loop
+    const pages = await countPagesPooled(file);
+    if (pages.totalPages && !pages.estimated && options[i].pageRange && P.pagesInRange(pages.totalPages, options[i].pageRange) === 0) {
+      throw new HttpError(400, `File ${i + 1}: Page Range Is Outside The Document (${pages.totalPages} Pages)`, 'BAD_OPTIONS');
+    }
+    counted.push(pages);
+  }
+
+  const uploaded = [];
+  try {
+    for (const [i, file] of files.entries()) {
+      // eslint-disable-next-line no-await-in-loop
+      const meta = await storage.upload({ filePath: file.path, buffer: file.buffer, originalName: file.originalname, mimeType: file.mimetype, folder: `jobs/${req.shop._id}`, isPrivate: true });
+      uploaded.push({ ...meta, originalName: file.originalname.slice(0, 200), mimeType: file.mimetype, size: file.size, options: options[i], totalPages: counted[i].totalPages, pagesEstimated: counted[i].estimated });
+    }
+  } catch (error) {
+    await Promise.allSettled(uploaded.map((file) => storage.destroy(file)));
+    throw new HttpError(502, 'Upload Failed. Please Try Again.', 'STORAGE_ERROR');
+  }
+
+  const now = new Date();
+  const retention = Math.min(24, Number(req.body.retentionHours) || 24);
+  const tokenDate = istDateString(now);
+  const accessKey = crypto.randomBytes(16).toString('hex');
+  const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing);
+  let job;
+  try {
+    const token = await Counter.next(`token:${req.shop._id}:${tokenDate}`, addDays(now, 3));
+    job = await Job.create({
+      shop: req.shop._id, token, tokenDate, accessKey, origin: 'shop',
+      customerName: req.body.customerName || 'Walk-In Customer', customerPhone: req.body.customerPhone || '', note: req.body.note || '',
+      files: uploaded, amount, pricePartial: partial, payment: { status: amount > 0 ? 'unpaid' : 'none' },
+      retentionHours: retention, expiresAt: addHours(now, retention), purgeAt: addDays(addHours(now, retention), env.jobRecordRetentionDays),
+    });
+  } catch (error) {
+    await Promise.allSettled(uploaded.map((file) => storage.destroy(file)));
+    throw error;
+  }
+  emitToShop(req.shop._id, 'job:new', { jobId: String(job._id), token: job.token, files: job.files.length, customerName: job.customerName, amount: job.amount ?? null, createdAt: job.createdAt });
+  push.pushToShop(req.shop._id, { title: `Walk-In Job #${job.token}`, body: `${job.files.length} File${job.files.length === 1 ? '' : 's'}`, url: '/dashboard', tag: `new-${job._id}`, sound: true });
+  res.status(201).json({ job: jobView(job, req.shop) });
+}));
 
 const jobView = (j, shop) => {
   const o = j.toJSON ? j.toJSON() : j;

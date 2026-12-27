@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
-import { ArrowLeft, ArrowRight, Download, Eraser, Eye, KeyRound, Printer, RotateCcw, RotateCw, Square, Trash2, Undo2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Download, Eraser, Eye, KeyRound, Pencil, Printer, RotateCcw, RotateCw, Square, Trash2, Undo2, X } from 'lucide-react';
 import Spinner from './Spinner';
 import { applyFilters, buildEditedPdf, openSource, parseRange, renderPage, rotateCanvas } from '../lib/pdfEngine';
 
@@ -14,7 +14,7 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
   const [err, setErr] = useState('');
   const [pw, setPw] = useState(null); // { retry, resolve }
   const [pwText, setPwText] = useState('');
-  const [pages, setPages] = useState([]); // { index, rotate, keep, masks }
+  const [pages, setPages] = useState([]); // { index, rotate, keep, masks, textOverlays }
   const [thumbs, setThumbs] = useState({});
   const [sel, setSel] = useState(0);
   const [range, setRange] = useState('');
@@ -22,6 +22,9 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
   const [maskColor, setMaskColor] = useState('black');
   const [busy, setBusy] = useState('');
   const [preview, setPreview] = useState(null);
+  const [textMode, setTextMode] = useState(false);
+  const [textBox, setTextBox] = useState(null);
+  const [textValue, setTextValue] = useState('');
 
   useEffect(() => () => {
     if (preview?.url) URL.revokeObjectURL(preview.url);
@@ -36,7 +39,7 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
         if (!alive) return;
         setPw(null);
         setSrc(s);
-        setPages(s.pages.map((_, i) => ({ index: i, rotate: 0, keep: true, masks: [] })));
+        setPages(s.pages.map((_, i) => ({ index: i, rotate: 0, keep: true, masks: [], textOverlays: [] })));
         for (let i = 0; i < s.pages.length && alive; i += 1) {
           // eslint-disable-next-line no-await-in-loop
           const c = await renderPage(s, i, s.pages.length > 30 ? 30 : 45);
@@ -56,6 +59,13 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
     if (j < 0 || j >= pages.length) return;
     setPages((list) => { const n = [...list]; [n[i], n[j]] = [n[j], n[i]]; return n; });
     setSel(j);
+  };
+  const dropPage = (from, to) => {
+    if (from === to || from < 0 || to < 0 || from >= pages.length || to >= pages.length) return;
+    setPages((list) => {
+      const n = [...list]; const [item] = n.splice(from, 1); n.splice(to, 0, item); return n;
+    });
+    setSel(to);
   };
   const applyRange = (text) => {
     setRange(text);
@@ -121,7 +131,8 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
           <div className="flex min-h-0 flex-col">
             <div className="flex gap-2 overflow-x-auto border-b border-slate-200 bg-white p-3">
               {pages.map((p, i) => (
-                <button type="button" key={`${p.index}-${i}`} onClick={() => setSel(i)}
+                <button type="button" key={`${p.index}-${i}`} draggable onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(i)); }}
+                  onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); dropPage(Number(e.dataTransfer.getData('text/plain')), i); }} onClick={() => setSel(i)}
                   className={`relative shrink-0 rounded-lg border-2 p-1 ${i === sel ? 'border-brand-500' : 'border-transparent'} ${p.keep ? '' : 'opacity-30'}`}>
                   <div className="grid h-24 w-24 place-items-center">
                     {thumbs[p.index] ? <img src={thumbs[p.index]} alt="" className="max-h-24 max-w-24 shadow" style={{ transform: `rotate(${p.rotate}deg)` }} /> : <Spinner />}
@@ -131,7 +142,10 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
                 </button>
               ))}
             </div>
-            {cur && <PageCanvas src={src} page={cur} filters={o} maskColor={maskColor} onMasks={(masks) => upd(sel, { masks })} />}
+            {cur && <PageCanvas src={src} page={cur} filters={o} maskColor={maskColor} textMode={textMode}
+              onMasks={(masks) => upd(sel, { masks })}
+              onTextBox={(box) => { setTextBox(box); setTextMode(false); setTextValue(''); }}
+              onRemoveText={(i) => upd(sel, { textOverlays: cur.textOverlays.filter((_, j) => j !== i) })} />}
           </div>
 
           <div className="min-h-0 space-y-5 overflow-y-auto border-l border-slate-200 bg-white p-4 text-sm">
@@ -185,6 +199,21 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
               </div>
             </section>
             <section>
+              <p className="label">Correct Text (Safe Overlay)</p>
+              <p className="mb-2 text-xs text-ink-mute">Draw A Box Over Wrong Text. Old Text Is Covered And New Text Is Added To The New PDF. Original File Stays Safe.</p>
+              <button type="button" className={`btn-sm ${textMode ? 'btn-primary' : 'btn-outline'}`} onClick={() => { setTextMode(!textMode); setTextBox(null); }}><Pencil size={14} /> {textMode ? 'Draw On Page Now' : 'Select Text Area'}</button>
+              {textBox && (
+                <div className="mt-2 space-y-2 rounded-xl bg-brand-50 p-2">
+                  <input autoFocus className="input" value={textValue} onChange={(e) => setTextValue(e.target.value)} placeholder="Corrected text / name" />
+                  <div className="flex gap-1.5">
+                    <button type="button" className="btn-primary btn-sm" disabled={!textValue.trim()} onClick={() => { upd(sel, { textOverlays: [...cur.textOverlays, { ...textBox, text: textValue.trim(), background: '#fff', color: '#111827', bold: false }] }); setTextBox(null); setTextValue(''); }}>Add Correction</button>
+                    <button type="button" className="btn-outline btn-sm" onClick={() => setTextBox(null)}>Cancel</button>
+                  </div>
+                </div>
+              )}
+              {cur.textOverlays?.length > 0 && <p className="mt-2 text-xs text-ink-mute">{cur.textOverlays.length} correction box{cur.textOverlays.length > 1 ? 'es' : ''} added. Click a box on the page to remove it.</p>}
+            </section>
+            <section>
               <label className="label">Colour Mode</label>
               <select className="input" value={o.bw} onChange={(e) => setO({ ...o, bw: e.target.value })}>
                 <option value="off">Original Colour</option>
@@ -207,7 +236,7 @@ export default function PdfStudio({ job, file, getBlob, paper = 'A4', onClose, o
 }
 
 /** Big preview of one page with mask drawing */
-function PageCanvas({ src, page, filters, maskColor, onMasks }) {
+function PageCanvas({ src, page, filters, maskColor, onMasks, textMode, onTextBox, onRemoveText }) {
   const [url, setUrl] = useState(null);
   const [drag, setDrag] = useState(null);
   const box = useRef(null);
@@ -236,7 +265,10 @@ function PageCanvas({ src, page, filters, maskColor, onMasks }) {
     const x = Math.min(drag.a.x, drag.b.x); const y = Math.min(drag.a.y, drag.b.y);
     const w = Math.abs(drag.a.x - drag.b.x); const h = Math.abs(drag.a.y - drag.b.y);
     setDrag(null);
-    if (w > 0.005 && h > 0.005) onMasks([...page.masks, { x, y, w, h, color: maskColor }]);
+    if (w > 0.005 && h > 0.005) {
+      if (textMode) onTextBox({ x, y, w, h });
+      else onMasks([...page.masks, { x, y, w, h, color: maskColor }]);
+    }
   };
   const rect = (m) => ({ left: `${m.x * 100}%`, top: `${m.y * 100}%`, width: `${m.w * 100}%`, height: `${m.h * 100}%` });
   const live = drag && { x: Math.min(drag.a.x, drag.b.x), y: Math.min(drag.a.y, drag.b.y), w: Math.abs(drag.a.x - drag.b.x), h: Math.abs(drag.a.y - drag.b.y) };
@@ -244,12 +276,18 @@ function PageCanvas({ src, page, filters, maskColor, onMasks }) {
   return (
     <div className="grid min-h-0 flex-1 place-items-center overflow-auto p-4">
       {!url ? <Spinner /> : (
-        <div ref={box} className="relative cursor-crosshair touch-none select-none shadow-lift" onPointerDown={down} onPointerMove={moveP} onPointerUp={up}>
+        <div ref={box} className={`relative touch-none select-none shadow-lift ${textMode ? 'cursor-cell' : 'cursor-crosshair'}`} onPointerDown={down} onPointerMove={moveP} onPointerUp={up}>
           <img src={url} alt="" draggable={false} className="block max-h-[calc(100vh-170px)] max-w-full" />
           {page.masks.map((m, i) => (
             // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
             <div key={i} title="Click To Remove" onClick={() => onMasks(page.masks.filter((_, j) => j !== i))}
               className={`absolute cursor-pointer ${m.color === 'white' ? 'bg-white ring-1 ring-slate-300' : 'bg-black'}`} style={rect(m)} />
+          ))}
+          {(page.textOverlays || []).map((t, i) => (
+            // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+            <div key={`text-${i}`} title="Click To Remove" onClick={() => onRemoveText(i)} className="absolute cursor-pointer bg-white/95 text-[10px] font-semibold text-slate-800 ring-2 ring-brand-500" style={rect(t)}>
+              <span className="px-1">{t.text}</span>
+            </div>
           ))}
           {live && <div className={`absolute ${maskColor === 'white' ? 'bg-white/80 ring-1 ring-brand-400' : 'bg-black/70'}`} style={rect(live)} />}
         </div>

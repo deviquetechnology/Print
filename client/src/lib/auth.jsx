@@ -38,6 +38,7 @@ export function ShopAuthProvider({ children }) {
     setState({ user: d.user, shop: d.shop, loading: false });
   };
   const signOut = () => {
+    api('/auth/logout', { method: 'POST', auth: 'shop' }).catch(() => {});
     tokens.clear('shop');
     setState({ user: null, shop: null, loading: false });
   };

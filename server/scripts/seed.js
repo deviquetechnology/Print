@@ -39,7 +39,7 @@ async function seed({ uri = env.mongoUri, email, password, resetPassword = false
       priceInr: 299,
       durationDays: 30,
       trialDays: 7,
-      features: 'Unlimited QR Uploads\nShop QR Poster\nDesktop Silent Printing\nAuto Delete After Expiry\nEmail Support',
+      features: 'Unlimited QR Uploads\nShop QR Poster\nBrowser Printing\nAuto Delete After Expiry\nEmail Support',
       active: true,
     });
     log('✔ Sample plan created: Monthly Pro (₹299 / 30 days, 7 day trial)');

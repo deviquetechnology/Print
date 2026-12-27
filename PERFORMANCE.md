@@ -60,6 +60,6 @@ Measured locally with a production build (`vite build`), the real Express API, i
   Payment `{status, createdAt}`, `{shop, createdAt}`, ActivationCode `{createdAt}`.
 
 **Caching**
-- Service worker: network-first for HTML (offline fallback, not in the Electron app), cache-first for
+- Service worker: network-first for HTML (offline fallback), cache-first for
   hashed `/assets/*`, never touches `/api` or `/socket.io`. Old caches are cleared on activate.
 - `vercel.json` / `_headers`: `/assets/*` cached for 1 year (immutable), `index.html` and `sw.js` no-cache.

@@ -15,10 +15,21 @@ function setup() {
   configured = true;
 }
 
+// Only real browser push services. Anything else would let a visitor make this server call any URL.
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^android\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)push\.apple\.com$/, /(^|\.)notify\.windows\.com$/];
+function allowedEndpoint(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    return u.protocol === 'https:' && !u.port && !u.username && PUSH_HOSTS.some((rx) => rx.test(u.hostname));
+  } catch {
+    return false;
+  }
+}
+
 async function save({ subscription, shop = null, job = null, days }) {
   const sub = subscription || {};
   if (!enabled() || !sub.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) return false;
-  if (!/^https:\/\//.test(sub.endpoint)) return false;
+  if (!allowedEndpoint(sub.endpoint)) return false;
   await PushSub.updateOne(
     { endpoint: sub.endpoint, shop, job },
     { $set: { keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth }, expireAt: new Date(Date.now() + days * 864e5) } },
@@ -44,4 +55,4 @@ async function sendTo(filter, payload) {
 const pushToShop = (shopId, payload) => sendTo({ shop: shopId, job: null }, payload).catch((e) => console.error('[push]', e.message));
 const pushToJob = (jobId, payload) => sendTo({ job: jobId }, payload).catch((e) => console.error('[push]', e.message));
 
-module.exports = { enabled, save, pushToShop, pushToJob, publicKey: () => env.vapid.publicKey };
+module.exports = { allowedEndpoint, enabled, save, pushToShop, pushToJob, publicKey: () => env.vapid.publicKey };

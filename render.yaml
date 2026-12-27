@@ -2,10 +2,9 @@
 services:
   - type: web
     name: devique-print-api
-    runtime: node
+    runtime: docker
     rootDir: server
-    buildCommand: npm ci
-    startCommand: npm start
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health/ready
     envVars:
       - key: NODE_ENV
