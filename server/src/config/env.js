@@ -36,6 +36,14 @@ const env = {
   mongoUri: process.env.MONGODB_URI,
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
+  brevo: {
+    smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
+    smtpPort: num(process.env.BREVO_SMTP_PORT, 587),
+    smtpUser: process.env.BREVO_SMTP_USER || '',
+    smtpKey: process.env.BREVO_SMTP_KEY || '',
+    senderEmail: process.env.BREVO_SENDER_EMAIL || '',
+    senderName: process.env.BREVO_SENDER_NAME || 'Devique Print',
+  },
   storageDriver: process.env.STORAGE_DRIVER || 'imagekit',
   imagekit: {
     privateKey: process.env.IMAGEKIT_PRIVATE_KEY,

@@ -112,6 +112,18 @@ module.exports = {
     captchaId: z.string().max(200).optional(),
     captchaText: z.string().trim().max(10).optional(),
   }),
+  registrationEmail: z.object({
+    email: z.string().trim().toLowerCase().email(),
+  }),
+  registrationOtp: z.object({
+    email: z.string().trim().toLowerCase().email(),
+    otp: z.string().regex(/^\d{6}$/, 'Enter The 6 Digit Verification Code'),
+  }),
+  passwordReset: z.object({
+    email: z.string().trim().toLowerCase().email(),
+    otp: z.string().regex(/^\d{6}$/, 'Enter The 6 Digit Verification Code'),
+    newPassword: password,
+  }),
   login: z.object({
     email: z.string().trim().toLowerCase().email(),
     password: z.string().min(1).max(100),

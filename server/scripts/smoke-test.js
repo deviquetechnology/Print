@@ -3,6 +3,7 @@
  *   npm run smoke
  * - MongoDB: mongodb-memory-server (in-memory)
  * - Storage: mocked with the in-memory storage driver
+ * - SMTP email: mocked Nodemailer transport
  * - Razorpay: orders.create mocked, signatures computed with a test secret
  */
 process.env.NODE_ENV = 'test';
@@ -13,11 +14,24 @@ process.env.RAZORPAY_KEY_SECRET = 'smoke_key_secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'smoke_webhook_secret';
 process.env.SUPERADMIN_PASSWORD = 'ChangeMe@123';
 process.env.PUBLIC_WEB_URL = 'http://localhost:5173';
+process.env.BREVO_SMTP_USER = 'smoke_smtp_user';
+process.env.BREVO_SMTP_KEY = 'smoke_smtp_key';
+process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
 
 const crypto = require('crypto');
 const assert = require('assert/strict');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const nodemailer = require('nodemailer');
+let lastOtp;
+let otpEmailsSent = 0;
+nodemailer.createTransport = () => ({
+  sendMail: async (message) => {
+    lastOtp = /code is (\d{6})/i.exec(`${message.text} ${message.html}`)?.[1];
+    otpEmailsSent += 1;
+    return { accepted: [message.to], rejected: [] };
+  },
+});
 
 let passed = 0;
 const step = async (name, fn) => {
@@ -72,6 +86,13 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
   const expect = (r, status) => {
     assert.equal(r.status, status, `expected ${status}, got ${r.status}: ${JSON.stringify(r.data).slice(0, 300)}`);
     return r.data;
+  };
+  const registerShop = async (body) => {
+    const challenge = expect(await call('POST', '/auth/register', { body }), 202);
+    assert.equal(challenge.otpRequired, true);
+    assert.equal(challenge.email, body.email);
+    assert.match(lastOtp || '', /^\d{6}$/);
+    return expect(await call('POST', '/auth/register/verify', { body: { email: body.email, otp: lastOtp } }), 201);
   };
   const days = (d) => Math.round((new Date(d) - Date.now()) / 86400000);
 
@@ -132,12 +153,58 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
     await step('shopkeeper registers (weak password rejected)', async () => {
       expect(await call('POST', '/auth/register', { body: { shopName: 'X', name: 'Ramesh', email: 'a@b.in', password: 'short' } }), 400);
-      const d = expect(await call('POST', '/auth/register', { body: { shopName: 'Sharma Xerox Centre', name: 'Ramesh Sharma', email: 'ramesh@example.com', phone: '+91 98765 43210', password: 'Shop@1234', city: 'Sirsa' } }), 201);
+      const registration = { shopName: 'Sharma Xerox Centre', name: 'Ramesh Sharma', email: 'ramesh@example.com', phone: '+91 98765 43210', password: 'Shop@1234', city: 'Sirsa' };
+      const challenge = expect(await call('POST', '/auth/register', { body: registration }), 202);
+      assert.equal(challenge.otpRequired, true);
+      assert.match(lastOtp || '', /^\d{6}$/);
+      assert.equal(otpEmailsSent, 1);
+      const resend = expect(await call('POST', '/auth/register/resend', { body: { email: registration.email } }), 200);
+      assert.equal(resend.resendAfter, 60); // resend cooldown is enforced without sending another email
+      assert.equal(otpEmailsSent, 1);
+      const { PendingRegistration } = require('../src/models');
+      await PendingRegistration.updateOne({ email: registration.email }, {
+        $set: { expiresAt: new Date(Date.now() - 1000), lastSentAt: new Date(Date.now() - 61000) },
+      });
+      const afterExpiry = expect(await call('POST', '/auth/register/resend', { body: { email: registration.email } }), 200);
+      assert.equal(afterExpiry.resendAfter, 60); // expired codes can be resent while the registration draft is retained
+      assert.equal(otpEmailsSent, 2);
+      const wrongOtp = String((Number(lastOtp) + 1) % 1000000).padStart(6, '0');
+      expect(await call('POST', '/auth/register/verify', { body: { email: registration.email, otp: wrongOtp } }), 400);
+      const d = expect(await call('POST', '/auth/register/verify', { body: { email: registration.email, otp: lastOtp } }), 201);
       shopToken = d.token;
       shop = d.shop;
       assert.equal(shop.slug, 'sharma-xerox-centre');
       assert.equal(shop.subscription.active, false);
+      assert.ok(d.user.emailVerifiedAt);
+      expect(await call('POST', '/auth/login', { body: { email: registration.email, password: registration.password } }), 200);
       expect(await call('POST', '/auth/register', { body: { shopName: 'Dup', name: 'Dup', email: 'ramesh@example.com', password: 'Shop@1234' } }), 409);
+    });
+
+    await step('registration OTP blocks repeated incorrect guesses', async () => {
+      const email = 'otp-lock@example.com';
+      expect(await call('POST', '/auth/register', { body: { shopName: 'OTP Lock Shop', name: 'OTP Owner', email, password: 'Shop@1234' } }), 202);
+      const wrongOtp = String((Number(lastOtp) + 1) % 1000000).padStart(6, '0');
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        expect(await call('POST', '/auth/register/verify', { body: { email, otp: wrongOtp } }), 400);
+      }
+      expect(await call('POST', '/auth/register/verify', { body: { email, otp: wrongOtp } }), 429);
+    });
+
+    await step('forgot password uses email OTP and invalidates prior sessions', async () => {
+      const email = 'password-reset@example.com';
+      const account = await registerShop({ shopName: 'Password Reset Shop', name: 'Reset Owner', email, password: 'Original@123' });
+      const missingEmail = expect(await call('POST', '/auth/password/forgot', { body: { email: 'unknown@example.com' } }), 200);
+      assert.deepEqual(missingEmail, { ok: true, resendAfter: 60 });
+      const resetRequested = expect(await call('POST', '/auth/password/forgot', { body: { email } }), 200);
+      assert.deepEqual(resetRequested, missingEmail);
+      assert.match(lastOtp || '', /^\d{6}$/);
+      const wrongOtp = String((Number(lastOtp) + 1) % 1000000).padStart(6, '0');
+      expect(await call('POST', '/auth/password/reset', { body: { email, otp: wrongOtp, newPassword: 'Changed@456' } }), 400);
+      expect(await call('POST', '/auth/password/reset', { body: { email, otp: lastOtp, newPassword: 'Changed@456' } }), 200);
+      expect(await call('POST', '/auth/login', { body: { email, password: 'Original@123' } }), 401);
+      expect(await call('POST', '/auth/login', { body: { email, password: 'Changed@456' } }), 200);
+      expect(await call('GET', '/shop/me', { token: account.token }), 401);
     });
 
     await step('no subscription -> dashboard jobs blocked (402) and upload page says shop not active', async () => {
@@ -252,7 +319,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
     });
 
     await step('another shop cannot see this shop\'s jobs', async () => {
-      const d = expect(await call('POST', '/auth/register', { body: { shopName: 'Other Shop', name: 'Other', email: 'other@example.com', password: 'Shop@1234' } }), 201);
+      const d = await registerShop({ shopName: 'Other Shop', name: 'Other', email: 'other@example.com', password: 'Shop@1234' });
       expect(await call('POST', '/billing/redeem', { token: d.token, body: { code: codes[2] } }), 200);
       expect(await call('GET', `/shop/jobs/${jobA.jobId}`, { token: d.token }), 404);
     });

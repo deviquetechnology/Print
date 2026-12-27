@@ -147,6 +147,11 @@ Fill these (see `server/.env.example` for all):
 | `PUBLIC_WEB_URL` | `https://print.deviquetechnology.in` | Used inside the shop QR code (`{PUBLIC_WEB_URL}/s/{slug}`). **Only the origin** — scheme + host + port, no path, no trailing slash. For phone testing on Wi-Fi: `http://192.168.1.5:5173` (your PC's LAN IP). If a path like `/printify` is added the server now keeps only the origin and prints a warning. |
 | `MONGODB_URI` | Atlas connection string | |
 | `JWT_SECRET` | long random text | `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"` |
+| `BREVO_SMTP_USER` | Brevo SMTP login | Use the SMTP login from Brevo, not your account email unless Brevo shows that value |
+| `BREVO_SMTP_KEY` | Brevo SMTP key | Use the SMTP key, not the Brevo API key; keep it secret |
+| `BREVO_SMTP_HOST` / `BREVO_SMTP_PORT` | `smtp-relay.brevo.com` / `587` | Optional; port `465` uses implicit TLS |
+| `BREVO_SENDER_EMAIL` | verified sender address | Must be verified in Brevo |
+| `BREVO_SENDER_NAME` | `Devique Print` | Optional sender display name |
 | `SUPERADMIN_EMAIL` | `info@deviquetechnology.in` | |
 | `SUPERADMIN_PASSWORD` | `ChangeMe@123` | Placeholder! Use your own, change from panel after first login |
 | `STORAGE_DRIVER` | `imagekit` | `local` = dev only, saves to `server/uploads-dev` |
@@ -154,6 +159,8 @@ Fill these (see `server/.env.example` for all):
 | `IMAGEKIT_URL_ENDPOINT` | `https://ik.imagekit.io/your_imagekit_id` | Needed to generate signed download URLs |
 | `RAZORPAY_KEY_ID` / `_KEY_SECRET` / `_WEBHOOK_SECRET` | | Optional |
 | `MAX_FILE_MB` | `10` | App limit per file; ImageKit Free plan allows up to 25 MB |
+
+After pulling SMTP integration changes, run `npm install nodemailer` from the `server` directory to install the new dependency and update the lockfile.
 
 ### Step 5: Client `.env`
 ```bash
@@ -254,7 +261,7 @@ DEVIQUE_WEB_URL=http://localhost:5173 npm start               (Mac / Linux)
 cd server
 npm run smoke
 ```
-Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks storage with an in-memory driver and mocks Razorpay order creation. It checks 46 steps: seed, admin login, plans, coupons, payment settings, shop register, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, plan disable.
+Uses `mongodb-memory-server` (downloads a MongoDB binary the first time), mocks storage, Razorpay, and the Nodemailer SMTP transport. It checks shop registration OTP delivery, cooldown/resend after expiry, incorrect-code rejection, successful verification and password login, plus password-reset OTP, password change, and session revocation. It also checks seed, admin login, plans, coupons, payment settings, "Subscription Expired" / "Shop Not Active" blocking, activation codes + CSV, stacking, QR generation, customer upload with per-file options + tokens, file type / fake file rejection, download, printed / done, shop isolation, expiry cleanup + 410 on expired download + TTL index, delete, coupon price recalculation, manual UPI pending / approve / reject / duplicate UTR, Razorpay order + HMAC verify (idempotent), webhook signature, 100% coupon, admin extend / assign / suspend, history, password change, and plan disable.
 **v2 steps**: PUBLIC_WEB_URL reduced to origin, default print settings, shop rate card + UPI validation + UPI QR upload, server page count + price (client amount ignored), bad page range, UPI deep link + QR, customer UTR claim + screenshot → shop verify → today's earnings, duplicate UTR, `.txt` estimate / `.doc` price at shop / Pay At Shop, shopkeeper edit (price recalculated, other shop blocked), default print settings vs per-file override, per-size rate card, superadmin Add Shop (with plan + login), add / remove days (stops at now → expired), delete shop (confirm, files + jobs + login removed, payments anonymised), expiry cleanup removes payment screenshots.
 
 On ARM64 Linux (e.g. some cloud sandboxes) use `npm run smoke:arm` (MongoDB has no Debian ARM build, so it downloads the Ubuntu one).
@@ -264,12 +271,14 @@ On ARM64 Linux (e.g. some cloud sandboxes) use `npm run smoke:arm` (MongoDB has 
 ## 8. API Quick Reference
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/change-password` |
+| Auth | `POST /api/auth/register` (starts email OTP verification), `POST /api/auth/register/verify` (creates account and session), `POST /api/auth/register/resend`, `POST /api/auth/password/forgot`, `POST /api/auth/password/reset`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/change-password` |
 | Public | `GET /api/public/plans`, `GET /api/public/shops/:slug` (incl. public rate card), `POST /api/public/shops/:slug/jobs` (multipart `files[]`, `options` JSON array, `retentionHours`, name, phone, note → token + server price + payment info), `GET /api/public/jobs/:id?key=` (status, price, UPI link + QR), `POST /api/public/jobs/:id/payment` (multipart `key`, `method=upi\|shop`, `utr`, optional `screenshot`) |
 | Shop | `GET /api/shop/me`, `PUT /api/shop/profile`, `GET /api/shop/qr`, `GET /api/shop/settings`, `PUT /api/shop/pricing`, `POST/DELETE /api/shop/pricing/upi-qr`, `PUT /api/shop/print-defaults`, `GET /api/shop/stats` (incl. `earningsToday`), `GET /api/shop/jobs?view=active\|done\|expired\|all`, `GET/DELETE /api/shop/jobs/:id`, `PATCH /api/shop/jobs/:id/status`, `PATCH /api/shop/jobs/:id/files/:fileId` (edit options / print settings), `PATCH /api/shop/jobs/:id/payment` (`verified\|unpaid\|at_shop`), `GET /api/shop/jobs/:id/payment-screenshot`, `GET /api/shop/jobs/:id/files/:fileId[?download=1]` |
 | Billing | `GET /api/billing/options`, `POST /api/billing/quote`, `POST /api/billing/trial`, `POST /api/billing/razorpay/order`, `POST /api/billing/razorpay/verify`, `POST /api/billing/upi`, `POST /api/billing/redeem`, `GET /api/billing/history` |
 | Webhook | `POST /api/webhooks/razorpay` |
 | Admin | `/api/admin/stats`, `/shops` (GET list, POST add shop), `/shops/:id` (GET, DELETE `?confirm=<slug>`), `/shops/:id/status`, `/shops/:id/extend`, `/shops/:id/adjust` (`days` ±N), `/shops/:id/assign-plan`, `/plans`, `/coupons`, `/codes`, `/codes/generate`, `/codes/export.csv`, `/payments`, `/payments/:id/screenshot`, `/payments/:id/approve`, `/payments/:id/reject`, `/settings`, `/settings/upi-qr` |
+
+New shop registration and password recovery use Brevo email OTPs: codes expire after 10 minutes, allow five incorrect attempts, and can be resent once per minute (with a five-per-hour cap). A password reset revokes existing sessions. Existing password login and provisioned admin accounts are unchanged.
 
 Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 402 for expired plan, 403 `SHOP_SUSPENDED` / `SHOP_NOT_ACTIVE`, 410 for expired files).
 
@@ -279,6 +288,8 @@ Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 4
 | Problem | Fix |
 |---|---|
 | `Missing / invalid env vars` on start | Fill the server environment (`MONGODB_URI`, strong `JWT_SECRET`, ImageKit keys) |
+| `EMAIL_NOT_CONFIGURED` on shop registration or password reset | Set `BREVO_SMTP_USER`, `BREVO_SMTP_KEY`, and a verified `BREVO_SENDER_EMAIL` in the server environment |
+| `EMAIL_DEPENDENCY_MISSING` | Run `npm install nodemailer` in the `server` directory |
 | Website says Network Error | Check `VITE_API_URL` and that the site URL is in `CORS_ORIGINS` |
 | QR opens localhost on phone | Set `PUBLIC_WEB_URL` to your live site (or your PC's Wi-Fi IP in dev, e.g. `http://192.168.1.5:5173`) and restart the server |
 | QR link gives 404 / shows `/printify/s/...` | `PUBLIC_WEB_URL` must be only the origin. v2 strips any path automatically; the correct shop link is always `/s/<shop-slug>` |

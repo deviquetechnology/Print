@@ -5,6 +5,17 @@
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'feature_test_secret_which_is_long_enough_123';
 process.env.STORAGE_DRIVER = 'memory';
+process.env.BREVO_SMTP_USER = 'feature_smtp_user';
+process.env.BREVO_SMTP_KEY = 'feature_smtp_key';
+process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
+const nodemailer = require('nodemailer');
+let lastOtp;
+nodemailer.createTransport = () => ({
+  sendMail: async (message) => {
+    lastOtp = /code is (\d{6})/i.exec(`${message.text} ${message.html}`)?.[1];
+    return { accepted: [message.to], rejected: [] };
+  },
+});
 const webpush = require('web-push');
 const keys = webpush.generateVAPIDKeys();
 process.env.VAPID_PUBLIC_KEY = keys.publicKey;
@@ -36,7 +47,14 @@ const step = async (name, fn) => { await fn(); pass += 1; console.log(`  ✔ ${n
     const ct = r.headers.get('content-type') || '';
     return { status: r.status, data: ct.includes('json') ? await r.json() : null };
   };
-  const reg = async (email, shopName) => (await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@1234' } })).data;
+  const reg = async (email, shopName) => {
+    const challenge = await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@1234' } });
+    assert.equal(challenge.status, 202);
+    assert.match(lastOtp || '', /^\d{6}$/);
+    const verified = await call('POST', '/auth/register/verify', { body: { email, otp: lastOtp } });
+    assert.equal(verified.status, 201);
+    return verified.data;
+  };
   const a = await reg('dhananjay@shop.in', 'Dhananjay Xerox');
   const b = await reg('second@shop.in', 'Second Xerox');
   await models.Shop.updateMany({}, { $set: { subscriptionEndsAt: new Date(Date.now() + 864e5) } });
