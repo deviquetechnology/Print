@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
-import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X } from 'lucide-react';
+import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X, MessageCircle } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import toast from 'react-hot-toast';
@@ -15,6 +15,7 @@ const NAV = [
   ['/admin/coupons', TicketPercent, 'Coupons'],
   ['/admin/codes', KeyRound, 'Activation Codes'],
   ['/admin/payments', Wallet, 'Payments'],
+  ['/admin/support', MessageCircle, 'Support Inbox'],
   ['/admin/settings', Settings, 'Payment Settings'],
   ['/admin/password', Lock, 'Change Password'],
 ];
@@ -58,7 +59,7 @@ export default function AdminLayout() {
   if (me === undefined) return <Spinner full />;
   if (me === null) return <Navigate to="/login" replace />;
 
-  const logout = () => { tokens.clear('admin'); nav('/login', { state: { loggedOut: true } }); };
+  const logout = () => { api('/auth/logout', { method: 'POST', auth: 'admin' }).catch(() => {}); tokens.clear('admin'); nav('/login', { state: { loggedOut: true } }); };
   const side = (
     <div className="flex h-full flex-col gap-6 p-5">
       <div><Logo to="/admin" /><span className="chip mt-3 bg-brand-950 text-white">Super Admin</span></div>

@@ -7,7 +7,7 @@ const { requireAuth, requireRole, loadShop, requireNotSuspended } = require('../
 const { paymentLimiter } = require('../middleware/rateLimit');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
 const { Plan, Payment, Setting, ActivationCode, Subscription, Shop } = require('../models');
-const { quote } = require('../services/pricing');
+const { quote, reserveCoupon } = require('../services/pricing');
 const { addSubscription, subscriptionStatus } = require('../services/subscription');
 const { razorpay, verifyCheckoutSignature, completePayment } = require('../services/payments');
 const storage = require('../services/storage');
@@ -49,7 +49,7 @@ router.get('/options', asyncHandler(async (req, res) => {
 }));
 
 router.post('/quote', validate(S.quote), asyncHandler(async (req, res) => {
-  res.json(quoteView(await quote(req.body.planId, req.body.couponCode)));
+  res.json(quoteView(await quote(req.body.planId, req.body.couponCode, req.shop._id)));
 }));
 
 router.post('/trial', validate(S.z.object({ planId: S.objectId })), asyncHandler(async (req, res) => {
@@ -72,13 +72,14 @@ function newPaymentDoc(req, q, method, status) {
 
 // 100% coupon -> nothing to pay, activate directly
 async function activateFree(req, q) {
+  if (q.coupon) await reserveCoupon(q.coupon.code, req.shop._id);
   const payment = await Payment.create(newPaymentDoc(req, q, 'coupon', 'created'));
   const r = await completePayment({ _id: payment._id });
   return { activated: true, subscription: subscriptionStatus(r.shop) };
 }
 
 router.post('/razorpay/order', paymentLimiter, validate(S.quote), asyncHandler(async (req, res) => {
-  const q = await quote(req.body.planId, req.body.couponCode);
+  const q = await quote(req.body.planId, req.body.couponCode, req.shop._id);
   if (q.amount === 0) return res.json(await activateFree(req, q));
   const { methods } = await enabledMethods();
   if (!methods.razorpay) throw new HttpError(400, 'Online Payment Is Not Available Right Now', 'METHOD_DISABLED');
@@ -123,6 +124,7 @@ router.post('/razorpay/verify', paymentLimiter, validate(S.razorpayVerify), asyn
     { _id: payment._id },
     { razorpayPaymentId: paymentId, razorpaySignature: signature }
   );
+  if (!r.shop && !r.alreadyDone) throw new HttpError(409, 'Payment Could Not Be Applied. Please Contact Support.', 'NOT_APPLIED');
   const shop = r.shop || (await Shop.findById(req.shop._id));
   res.json({ ok: true, subscription: subscriptionStatus(shop) });
 }));
@@ -137,7 +139,7 @@ router.post(
     const { methods } = await enabledMethods();
     if (!methods.upi) throw new HttpError(400, 'UPI Payment Is Not Available Right Now', 'METHOD_DISABLED');
     if (!req.file) throw new HttpError(400, 'Please Upload Payment Screenshot', 'NO_SCREENSHOT');
-    const q = await quote(req.body.planId, req.body.couponCode);
+    const q = await quote(req.body.planId, req.body.couponCode, req.shop._id);
     if (q.amount === 0) return res.json(await activateFree(req, q));
     const utr = req.body.utr.toUpperCase();
     if (await Payment.exists({ utr, status: { $in: ['pending', 'paid'] } })) {

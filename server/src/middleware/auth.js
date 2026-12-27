@@ -4,7 +4,8 @@ const { HttpError, asyncHandler } = require('../utils/http');
 const { User, Shop } = require('../models');
 
 function signToken(user) {
-  return jwt.sign({ sub: String(user._id), role: user.role, tv: user.tokenVersion || 0 }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
+  const sid = user.role === 'shopkeeper' ? (user.activeSessionId || '') : '';
+  return jwt.sign({ sub: String(user._id), role: user.role, tv: user.tokenVersion || 0, sid }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
 }
 
 const requireAuth = asyncHandler(async (req, _res, next) => {
@@ -17,10 +18,12 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   } catch {
     throw new HttpError(401, 'Session Expired, Please Login Again', 'UNAUTHENTICATED');
   }
-  const user = await User.findById(payload.sub);
+  const user = await User.findById(payload.sub).select('+activeSessionId');
   if (!user || !user.active) throw new HttpError(401, 'Account Not Found Or Disabled', 'UNAUTHENTICATED');
   if ((payload.tv || 0) !== (user.tokenVersion || 0)) throw new HttpError(401, 'Password Changed. Please Login Again', 'UNAUTHENTICATED');
+  if (user.role === 'shopkeeper' && (!payload.sid || payload.sid !== user.activeSessionId)) throw new HttpError(401, 'This Account Was Signed In On Another Device', 'SESSION_REPLACED');
   req.user = user;
+  req.authSessionId = payload.sid || null;
   next();
 });
 

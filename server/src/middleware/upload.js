@@ -22,6 +22,15 @@ const IMAGE_TYPES = {
   '.png': ['image/png'],
   '.webp': ['image/webp'],
 };
+const SUPPORT_TYPES = {
+  ...IMAGE_TYPES,
+  '.pdf': ['application/pdf'],
+  '.mp3': ['audio/mpeg', 'audio/mp3'],
+  '.wav': ['audio/wav', 'audio/x-wav'],
+  '.m4a': ['audio/mp4', 'audio/x-m4a'],
+  '.ogg': ['audio/ogg', 'application/ogg'],
+  '.webm': ['audio/webm', 'video/webm'],
+};
 
 // Check the first bytes of the file so a renamed .exe cannot pass as .pdf
 function magicOk(ext, buf) {
@@ -36,6 +45,11 @@ function magicOk(ext, buf) {
     case '.docx': return hex.startsWith('504b0304');
     case '.doc': return hex.startsWith('d0cf11e0a1b11ae1');
     case '.txt': return !buf.subarray(0, 8192).includes(0); // plain text has no NUL bytes
+    case '.mp3': return buf.subarray(0, 3).toString() === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0);
+    case '.wav': return buf.subarray(0, 4).toString() === 'RIFF' && buf.subarray(8, 12).toString() === 'WAVE';
+    case '.m4a': return buf.subarray(4, 8).toString() === 'ftyp';
+    case '.ogg': return buf.subarray(0, 4).toString() === 'OggS';
+    case '.webm': return hex.startsWith('1a45dfa3');
     default: return false;
   }
 }
@@ -50,6 +64,7 @@ const diskStorage = multer.diskStorage({
 
 function makeUpload(allowed, { maxFiles = 1, maxMb = env.maxFileMb, disk = false } = {}) {
   return multer({
+    defParamCharset: 'utf8', // Hindi and other non-English file names stay readable
     storage: disk ? diskStorage : multer.memoryStorage(),
     limits: { fileSize: maxMb * 1024 * 1024, files: maxFiles, fields: 30, fieldSize: 64 * 1024 },
     fileFilter: (_req, file, cb) => {
@@ -103,5 +118,7 @@ const verifyMagic = (req, _res, next) => {
 
 const jobUpload = makeUpload(DOC_TYPES, { maxFiles: env.maxFilesPerJob, disk: true });
 const imageUpload = makeUpload(IMAGE_TYPES, { maxFiles: 1, maxMb: 10 });
+const screenshotUpload = makeUpload(IMAGE_TYPES, { maxFiles: 1, maxMb: 10, disk: true }); // public route: never hold in RAM
+const supportUpload = makeUpload(SUPPORT_TYPES, { maxFiles: 5, maxMb: 10 });
 
-module.exports = { jobUpload, imageUpload, verifyMagic, cleanupTemp, DOC_TYPES };
+module.exports = { screenshotUpload, jobUpload, imageUpload, supportUpload, verifyMagic, cleanupTemp, DOC_TYPES };

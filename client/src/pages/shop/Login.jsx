@@ -22,6 +22,9 @@ export default function Login() {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [flow, setFlow] = useState('login');
+  const [loginChallenge, setLoginChallenge] = useState('');
+  const [loginOtp, setLoginOtp] = useState('');
+  const [verifyingLogin, setVerifyingLogin] = useState(false);
   const [resetOtp, setResetOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -40,23 +43,27 @@ export default function Login() {
   if (user) return <Navigate to="/dashboard" replace />;
   if (tokens.get('admin') && !loc.state?.loggedOut) return <Navigate to="/admin" replace />;
 
+  const completeLogin = (d) => {
+    if (d.user.role === 'superadmin') {
+      tokens.clear('shop'); tokens.set('admin', d.token);
+      toast.success('Welcome, Super Admin'); nav('/admin', { replace: true });
+    } else {
+      tokens.clear('admin'); signIn(d);
+      toast.success(`Welcome, ${d.shop?.name || d.user.name}`);
+      nav(loc.state?.from?.startsWith('/dashboard') ? loc.state.from : '/dashboard', { replace: true });
+    }
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (cap.captchaId && (cap.captchaText || '').length < 5) return toast.error('Please Type The 5 Captcha Letters');
     setBusy(true);
     try {
       const d = await api('/auth/login', { method: 'POST', body: { ...f, ...cap } });
-      if (d.user.role === 'superadmin') {
-        tokens.clear('shop');
-        tokens.set('admin', d.token);
-        toast.success('Welcome, Super Admin');
-        nav('/admin', { replace: true });
-      } else {
-        tokens.clear('admin');
-        signIn(d);
-        toast.success(`Welcome, ${d.shop?.name || d.user.name}`);
-        nav(loc.state?.from?.startsWith('/dashboard') ? loc.state.from : '/dashboard', { replace: true });
-      }
+      if (d.otpRequired) {
+        setLoginChallenge(d.challengeId); setLoginOtp(''); setFlow('login-otp');
+        toast.success(`Verification code sent to ${d.emailHint}`);
+      } else completeLogin(d);
     } catch (err) {
       toast.error(err.message);
       capRef.current?.reload(); // every captcha works once
@@ -64,6 +71,17 @@ export default function Login() {
       setBusy(false);
     }
     return null;
+  };
+
+  const verifyLogin = async (e) => {
+    e.preventDefault();
+    if (loginOtp.length !== 6 || !loginChallenge) return;
+    setVerifyingLogin(true);
+    try {
+      const d = await api('/auth/login/verify', { method: 'POST', body: { challengeId: loginChallenge, otp: loginOtp } });
+      completeLogin(d);
+    } catch (err) { toast.error(err.message); }
+    finally { setVerifyingLogin(false); }
   };
 
   const requestPasswordReset = async (e) => {
@@ -141,8 +159,8 @@ export default function Login() {
 
   return (
     <AuthShell
-      title={flow === 'login' ? 'Login' : flow === 'forgot' ? 'Forgot Password' : 'Reset Password'}
-      subtitle={flow === 'login' ? 'Welcome Back! Login To See Your Print Jobs.' : 'Securely Recover Access To Your Account.'}
+      title={flow === 'login' ? 'Login' : flow === 'login-otp' ? 'Verify Sign-In' : flow === 'forgot' ? 'Forgot Password' : 'Reset Password'}
+      subtitle={flow === 'login-otp' ? 'Enter the 6-digit code sent to your registered email.' : flow === 'login' ? 'Welcome Back! Login To See Your Print Jobs.' : 'Securely Recover Access To Your Account.'}
       showPrintAnimation={flow === 'login'}
     >
       {flow === 'forgot' && (
@@ -187,6 +205,14 @@ export default function Login() {
           <button type="button" className="w-full text-sm text-ink-soft" onClick={() => { setFlow('login'); setResetError(''); }} disabled={resetBusy}>
             Back To Login
           </button>
+        </form>
+      )}
+      {flow === 'login-otp' && (
+        <form onSubmit={verifyLogin} className="space-y-4">
+          <p className="text-sm text-ink-soft">For account security, enter the sign-in code sent to your email. It expires in 10 minutes.</p>
+          <div><label className="label">6 Digit Sign-In Code</label><OtpInput value={loginOtp} onChange={setLoginOtp} disabled={verifyingLogin} /></div>
+          <button className="btn-primary btn-lg w-full" disabled={verifyingLogin || loginOtp.length !== 6}>{verifyingLogin ? 'Verifying…' : 'Verify & Sign In'}</button>
+          <button type="button" className="w-full text-sm font-semibold text-brand-700" onClick={() => { setFlow('login'); setLoginOtp(''); setLoginChallenge(''); }}>Back To Login</button>
         </form>
       )}
       {flow === 'login' && (

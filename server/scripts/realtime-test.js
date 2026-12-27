@@ -59,7 +59,9 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
     crypto.randomInt = (n) => { const v = realRandomInt(n); chars.push('ABCDEFGHJKMNPQRSTUVWXYZ23456789'[v]); return v; };
     const c = captcha.createCaptcha(); // same generator the route uses
     crypto.randomInt = realRandomInt;
-    lastText = chars.join('');
+    // The generator draws five answer characters first, then consumes more
+    // random values while shuffling/rendering SVG strokes.
+    lastText = chars.slice(0, 5).join('');
     return { captchaId: c.id, captchaText: lastText };
   };
   const sockets = [];

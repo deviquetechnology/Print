@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, MonitorDown, Lock, Ban, Menu, X } from 'lucide-react';
+import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, Lock, Ban, Menu, X, MessageCircle, UploadCloud } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import { useShopAuth } from '../lib/auth';
@@ -9,9 +9,11 @@ import { dateOnly } from '../lib/format';
 
 const NAV = [
   { to: '/dashboard', end: true, icon: LayoutDashboard, label: 'Print Jobs' },
+  { to: '/dashboard/manual-upload', icon: UploadCloud, label: 'Walk-In Upload' },
   { to: '/dashboard/qr', icon: QrCode, label: 'Shop QR & Poster' },
   { to: '/dashboard/billing', icon: CreditCard, label: 'Plan & Billing' },
   { to: '/dashboard/settings', icon: Settings, label: 'Settings' },
+  { to: '/dashboard/support', icon: MessageCircle, label: 'Support' },
 ];
 
 export function SubscriptionExpired({ shop }) {
@@ -51,8 +53,6 @@ export default function ShopLayout() {
   if (shop?.status === 'suspended' && !isSettings) content = <Suspended />;
   else if (!shop?.subscription?.active && !isBilling && !isSettings) content = <SubscriptionExpired shop={shop} />;
 
-  const desktopUrl = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '/#desktop';
-  const isDesktop = !!window.deviqueDesktop;
 
   const sidebar = (
     <div className="flex h-full flex-col gap-6 p-5">
@@ -72,12 +72,6 @@ export default function ShopLayout() {
         ))}
       </nav>
       <div className="mt-auto space-y-2">
-        {!isDesktop && desktopUrl && (
-          <a href={desktopUrl} target="_blank" rel="noreferrer" className="btn-soft w-full"><MonitorDown size={16} /> Download Desktop App</a>
-        )}
-        {isDesktop && (
-          <button type="button" className="btn-soft w-full" onClick={() => window.deviqueDesktop.openSettings()}><MonitorDown size={16} /> Printer Settings</button>
-        )}
         <button type="button" onClick={signOut} className="btn-outline w-full"><LogOut size={16} /> Logout</button>
       </div>
     </div>

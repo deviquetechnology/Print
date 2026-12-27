@@ -90,4 +90,14 @@ function sendPasswordResetOtp(email, otp) {
   });
 }
 
-module.exports = { sendRegistrationOtp, sendPasswordResetOtp };
+function sendLoginSecurityOtp(email, otp) {
+  return sendOtpEmail({
+    email,
+    purpose: 'login security OTP',
+    subject: 'Confirm your Devique Print sign-in',
+    text: `Your sign-in verification code is ${otp}. It expires in 10 minutes. If this was not you, change your password and contact support.`,
+    html: `<p>A sign-in needs additional verification.</p><p>Your code is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:8px">${otp}</p><p>It expires in 10 minutes. If this was not you, change your password and contact support.</p>`,
+  });
+}
+
+module.exports = { sendRegistrationOtp, sendPasswordResetOtp, sendLoginSecurityOtp };

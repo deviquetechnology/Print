@@ -9,7 +9,6 @@ No WhatsApp, no pen drive.
 printqr/
 ├── server/    Node.js + Express + MongoDB (Mongoose) API
 ├── client/    React + Vite + Tailwind website (landing, customer upload, shop dashboard, superadmin)
-├── desktop/   Electron app for shopkeepers on Windows (silent printing, printer picker, alerts)
 ├── render.yaml  (optional Render blueprint for the API)
 └── package.json (helper scripts for the whole repo)
 ```
@@ -51,7 +50,6 @@ If the shop's subscription has expired (or the shop is suspended), the upload pa
 * **Today's Earnings** stat (verified payments today) + amount not verified yet
 * Shop QR on dashboard + **QR & Poster** page: print A4 poster, download poster PNG, QR PNG and QR SVG (for flex printing)
 * No active plan → **"Subscription Expired"** screen with **Renew Now** button
-* **Download Desktop App** button (link comes from `VITE_DESKTOP_DOWNLOAD_URL`)
 
 ### Subscriptions & payments (all controlled by superadmin)
 * **Plans**: name, price (INR), duration days, features (one per line), optional trial days, enable / disable
@@ -85,15 +83,14 @@ Defaults: **font 12pt, line height 1.5, Normal margins (12.7 mm), Fit To Page, A
 
 | File type | What applies | How |
 |---|---|---|
-| Photos (JPG / PNG / WEBP) | Margins, scale (Fit / 100% / Custom %), orientation (Auto = by photo shape), paper size | Print page with CSS `@page` (browser iframe and desktop app) |
+| Photos (JPG / PNG / WEBP) | Margins, scale (Fit / 100% / Custom %), orientation (Auto = by photo shape), paper size | Print page with CSS `@page` |
 | Text (`.txt`) | Font size, line height, margins, scale (Custom % zooms the text), orientation, paper size | Rendered as HTML + print CSS |
-| PDF | Margins, scale, orientation, paper size | With default settings and a PDF already on that paper size it prints **untouched**. Otherwise every page is re-laid on the chosen paper with pdf-lib in the browser (also sent to the desktop app). Font size / line height cannot change inside a PDF. Rotated / unreadable PDFs print as they are. |
-| Word (`.doc` / `.docx`) | Copies only | Browser cannot render Word → download / desktop app prints with MS Word using the document's own formatting |
+| PDF | Margins, scale, orientation, paper size | With default settings and a PDF already on that paper size it prints **untouched**. Otherwise every page is re-laid on the chosen paper with pdf-lib in the browser. Font size / line height cannot change inside a PDF. Rotated / unreadable PDFs print as they are. |
+| Word (`.doc` / `.docx`) | Copies only | Server converts Word to PDF with LibreOffice, then browser preview/print works; if conversion is unavailable, download and open in MS Word or LibreOffice Writer |
 
 ### Back To Jobs (print / preview never traps you)
 * Preview opens full screen inside the dashboard with a **Back To Jobs** button; **Esc** and the browser **Back** button also close it (URL stays `/dashboard`).
 * Print / Print All use a hidden iframe (the page never navigates). While the print window is open a small **Printing… / Back To Jobs** card is shown (Print All also has **Next File**). On `afterprint` it closes by itself and focus returns to the job card. If a PDF cannot be opened in a frame (e.g. Chrome set to download PDFs) it stops waiting after 12 s and asks you to use Download.
-* Desktop app: **Back To Jobs** in the App and tray menu (**Alt + ←** or mouse back button), file windows open as child windows with **✕ Close (Esc / Ctrl + W)**, the dashboard can never be replaced by a file (blob / data) page, Printer Settings has a Close button + Esc, hidden print windows auto close after 90 s.
 
 ---
 
@@ -170,7 +167,6 @@ cp .env.example .env
 | Key | Example |
 |---|---|
 | `VITE_API_URL` | `http://localhost:5000` (production: your API URL, e.g. `https://devique-print-api.onrender.com`) |
-| `VITE_DESKTOP_DOWNLOAD_URL` | Link to your `.exe` (GitHub Release / Google Drive) |
 
 > In dev you can also leave `VITE_API_URL` empty — Vite proxies `/api` to `localhost:5000`.
 
@@ -213,48 +209,14 @@ cd server && npm start          # NODE_ENV=production in .env
 * Free Render instances sleep after inactivity → the 5-minute cleanup cron only runs when awake. Downloads are still blocked after expiry, and cleanup runs on the next boot. For a print shop SaaS, a paid always-on instance (~$7/month) is recommended.
 
 ### Website → Vercel (or Netlify)
-* **Vercel**: Import repo → Root Directory `client` → Framework Vite → Build `npm run build` → Output `dist` → env `VITE_API_URL`, `VITE_DESKTOP_DOWNLOAD_URL`. `client/vercel.json` already handles `/s/:slug` and other routes.
+* **Vercel**: Import repo → Root Directory `client` → Framework Vite → Build `npm run build` → Output `dist` → env `VITE_API_URL`. `client/vercel.json` already handles `/s/:slug` and other routes.
 * **Netlify**: Base dir `client`, build `npm run build`, publish `client/dist`. `public/_redirects` is already included.
 * Add your site URL to `CORS_ORIGINS` and `PUBLIC_WEB_URL` in the server env, then redeploy the API.
 * Custom domain idea: `print.deviquetechnology.in` (website) and `api.print.deviquetechnology.in` (API).
 
 ---
 
-## 6. Desktop App (Windows .exe)
-
-The desktop app opens the shopkeeper dashboard inside Electron and adds:
-* **Printer picker** + **Print Test Page** (Settings: `Ctrl + ,` or the "Printer Settings" button on the dashboard)
-* **Silent printing** straight to the chosen printer (no print dialog):
-  * Images → `webContents.print({ silent: true, deviceName })`
-  * PDF → bundled SumatraPDF via `pdf-to-printer` (supports copies, B&W, duplex, page range, paper size)
-  * Word → Windows "PrintTo" (needs MS Word installed)
-* **Desktop notification** + taskbar flash on every new job, runs in the system tray when closed
-* Configurable **Dashboard Web URL** (default comes from `desktop/config.json`)
-
-### Run in dev
-```bash
-cd desktop
-npm install
-# point it to your local website:
-set DEVIQUE_WEB_URL=http://localhost:5173 && npm start        (Windows CMD)
-DEVIQUE_WEB_URL=http://localhost:5173 npm start               (Mac / Linux)
-```
-
-### Build the .exe
-1. Edit `desktop/config.json` → set `"webUrl"` to your live website, e.g. `https://print.deviquetechnology.in`.
-2. On a Windows PC:
-   ```bash
-   cd desktop
-   npm install
-   npm run dist
-   ```
-3. Installer is created at `desktop/release/Devique-Print-Setup-1.0.0.exe`.
-4. Upload it (GitHub Releases / Google Drive / your server) and put the link in client env `VITE_DESKTOP_DOWNLOAD_URL`.
-5. Windows SmartScreen may warn for unsigned apps → "More info → Run anyway". For a clean install, buy a code-signing certificate later.
-
----
-
-## 7. Testing
+## 6. Testing
 
 ### Automated API smoke test (no real MongoDB / ImageKit / Razorpay needed)
 ```bash
@@ -294,9 +256,9 @@ Error format: `{ "error": "Message", "code": "SUBSCRIPTION_EXPIRED" }` (status 4
 | QR opens localhost on phone | Set `PUBLIC_WEB_URL` to your live site (or your PC's Wi-Fi IP in dev, e.g. `http://192.168.1.5:5173`) and restart the server |
 | QR link gives 404 / shows `/printify/s/...` | `PUBLIC_WEB_URL` must be only the origin. v2 strips any path automatically; the correct shop link is always `/s/<shop-slug>` |
 | Customer says paid but no money | UPI cannot be auto verified. Check the UTR in your bank / UPI app before clicking **Verify Payment** |
-| PDF "Print" shows a message to download | Chrome is set to download PDFs (Settings → Privacy → Site Settings → PDF documents → Open in Chrome), or use the desktop app |
+| PDF "Print" shows a message to download | Chrome is set to download PDFs (Settings → Privacy → Site Settings → PDF documents → Open in Chrome), |
 | Razorpay button not showing | Keys missing in server `.env` or Razorpay toggle OFF in Payment Settings |
-| Word file "Print" downloads instead | Browsers cannot render .doc/.docx — use the desktop app or print from MS Word |
+| Word file "Print" downloads instead | Deploy the API with the included Dockerfile so LibreOffice is installed; otherwise download and open in MS Word |
 
 ---
 

@@ -21,7 +21,7 @@ process.env.BREVO_SENDER_EMAIL = 'no-reply@example.com';
 const crypto = require('crypto');
 const assert = require('assert/strict');
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const nodemailer = require('nodemailer');
 let lastOtp;
 let otpEmailsSent = 0;
@@ -52,7 +52,9 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
 (async () => {
   console.log('Starting in-memory MongoDB...');
-  const mongo = await MongoMemoryServer.create();
+  // Payment approval uses a Mongo transaction; mirror production's replica-set
+  // requirement instead of masking it with a standalone test server.
+  const mongo = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongo.getUri());
 
   const { createApp } = require('../src/app');
@@ -100,8 +102,8 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
   try {
     console.log('Running API smoke test:');
     await step('legacy Cloudinary file is rejected with a re-upload message', async () => {
-      await assert.rejects(
-        storage.download({ storageProvider: 'cloudinary' }),
+      assert.throws(
+        () => storage.download({ storageProvider: 'cloudinary' }),
         (e) => e.status === 410 && e.message.includes('upload it again')
       );
     });
@@ -176,7 +178,10 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.equal(shop.slug, 'sharma-xerox-centre');
       assert.equal(shop.subscription.active, false);
       assert.ok(d.user.emailVerifiedAt);
-      expect(await call('POST', '/auth/login', { body: { email: registration.email, password: registration.password } }), 200);
+      const login = expect(await call('POST', '/auth/login', { body: { email: registration.email, password: registration.password } }), 200);
+      // Shopkeeper sessions are intentionally single-device: the second login replaces
+      // the OTP-created session, so all following steps must use the current token.
+      shopToken = login.token;
       expect(await call('POST', '/auth/register', { body: { shopName: 'Dup', name: 'Dup', email: 'ramesh@example.com', password: 'Shop@1234' } }), 409);
     });
 
@@ -427,7 +432,9 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
     await step('admin: stats, shop search, extend N days, assign plan, suspend/activate', async () => {
       const st = expect(await call('GET', '/admin/stats', { token: admin }), 200);
-      assert.equal(st.shops, 2);
+      // Sharma, Password Reset, and Other Shop are created before this step;
+      // only Sharma and Other Shop have active subscriptions.
+      assert.equal(st.shops, 3);
       assert.equal(st.activeSubs, 2);
       assert.equal(st.revenue, 239.2 + 239.2 + 299);
       assert.ok(st.jobsToday >= 2);
@@ -496,7 +503,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.deepEqual(d.printDefaults, { fontSize: 12, lineHeight: 1.5, margin: 'normal', scale: 'fit', customScale: 100, orientation: 'auto' });
       assert.equal(d.pricing.configured, false);
       const pub = expect(await call('GET', `/public/shops/${shop.slug}`), 200);
-      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false, paymentWhen: 'upload', showBill: true, payMethods: { upiApp: true, qr: true, shopQr: true, cash: true } });
+      assert.deepEqual(pub.pricing, { showPrice: false, acceptUpi: false, paymentWhen: 'upload', showBill: true, upiMerchant: false, payMethods: { upiApp: true, qr: true, shopQr: true, cash: true } });
     });
 
     await step('shop rate card + show price + UPI (validation: UPI needs id and rates) + UPI QR upload', async () => {
