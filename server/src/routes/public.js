@@ -178,8 +178,8 @@ router.post(
     }
 
     const now = new Date();
-    const retention = Math.min(24, req.body.retentionHours || 24);
-    const expiresAt = addHours(now, retention);
+    const retention = 1; // fixed: customer files auto delete after 1.5 hours (saves storage)
+    const expiresAt = addHours(now, 1.5);
     const tokenDate = istDateString(now);
     const accessKey = crypto.randomBytes(16).toString('hex');
     const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing);
