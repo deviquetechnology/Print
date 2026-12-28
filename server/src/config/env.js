@@ -37,6 +37,7 @@ const env = {
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   brevo: {
+    apiKey: process.env.BREVO_API_KEY || '',
     smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
     smtpPort: num(process.env.BREVO_SMTP_PORT, 587),
     smtpUser: process.env.BREVO_SMTP_USER || '',
