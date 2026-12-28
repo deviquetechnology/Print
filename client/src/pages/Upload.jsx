@@ -576,17 +576,7 @@ export default function UploadPage() {
             )}
 
             <div className="card space-y-4 p-5">
-              <div>
-                <label className="label">Keep File For</label>
-                <div className="seg">
-                  {RETENTION.map((h) => (
-                    <button type="button" key={h} data-active={form.retentionHours === h} onClick={() => setForm({ ...form, retentionHours: h })}>
-                      {h === 24 ? '1 Day' : `${h} Hr`}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1.5 text-xs text-ink-mute">Files Are Deleted Automatically After This Time.</p>
-              </div>
+              <p className="text-xs text-ink-mute">Files Are Deleted Automatically After 1.5 Hours.</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label">Name (Optional)</label>
