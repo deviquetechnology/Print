@@ -3,8 +3,14 @@ const { env } = require('../config/env');
 const { HttpError, asyncHandler } = require('../utils/http');
 const { User, Shop } = require('../models');
 
-function signToken(user) {
-  return jwt.sign({ sub: String(user._id), role: user.role, tv: user.tokenVersion || 0 }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
+const { isSessionLive, touchSession } = require('../services/sessions');
+const { clientIp } = require('./rateLimit');
+
+// sid = the login session (one per device). Shopkeepers: one live device (User.activeSessionId).
+// Super admin: any number of devices, each one listed + revocable on Sessions & Activity.
+function signToken(user, sessionId) {
+  const sid = user.role === 'shopkeeper' ? (user.activeSessionId || '') : (sessionId || '');
+  return jwt.sign({ sub: String(user._id), role: user.role, tv: user.tokenVersion || 0, sid }, env.jwtSecret, { expiresIn: env.jwtExpiresIn, algorithm: 'HS256' });
 }
 
 const requireAuth = asyncHandler(async (req, _res, next) => {
@@ -17,10 +23,15 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   } catch {
     throw new HttpError(401, 'Session Expired, Please Login Again', 'UNAUTHENTICATED');
   }
-  const user = await User.findById(payload.sub);
+  const user = await User.findById(payload.sub).select('+activeSessionId');
   if (!user || !user.active) throw new HttpError(401, 'Account Not Found Or Disabled', 'UNAUTHENTICATED');
   if ((payload.tv || 0) !== (user.tokenVersion || 0)) throw new HttpError(401, 'Password Changed. Please Login Again', 'UNAUTHENTICATED');
+  if (user.role === 'shopkeeper' && (!payload.sid || payload.sid !== user.activeSessionId)) throw new HttpError(401, 'This Account Was Signed In On Another Device', 'SESSION_REPLACED');
+  // admin tokens with a session id stop working the moment that session is revoked
+  if (user.role !== 'shopkeeper' && payload.sid && !(await isSessionLive(payload.sid))) throw new HttpError(401, 'This Session Was Signed Out. Please Login Again', 'SESSION_REVOKED');
+  touchSession(payload.sid, clientIp(req));
   req.user = user;
+  req.authSessionId = payload.sid || null;
   next();
 });
 

@@ -1,3 +1,5 @@
+import { confirmDialog, askDialog } from '../../lib/dialog';
+
 export function PageHead({ title, sub, children }) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
@@ -31,3 +33,21 @@ export function Pager({ page, total, limit, onPage }) {
 }
 
 export const toDateInput = (d) => (d ? new Date(d).toISOString().slice(0, 10) : '');
+
+// shared with Shop Detail + Sessions page
+export async function shopStatusDialog(s) {
+  if (s.status === 'suspended') {
+    const ok = await confirmDialog({ title: `Activate ${s.name}?`, message: 'The Shop Can Log In And Take Print Jobs Again (If Its Plan Is Active).', tone: 'success', confirmText: 'Activate Shop' });
+    return ok ? { status: 'active' } : null;
+  }
+  const r = await askDialog({
+    title: `Suspend ${s.name}?`,
+    message: 'Customers See "Shop Not Active" And The Owner Can Not Use The Dashboard Until You Activate It Again.',
+    tone: 'danger',
+    input: { label: 'Reason (Shown To The Shop)', placeholder: 'e.g. Payment Pending, Misuse Reported…', multiline: true, maxLength: 240 },
+    checkbox: { label: 'Sign Out All Devices Now', hint: 'Ends every active login of this shop immediately.', defaultChecked: true },
+    confirmText: 'Suspend Shop',
+  });
+  return r ? { status: 'suspended', reason: r.value || undefined, signOut: r.checked } : null;
+}
+

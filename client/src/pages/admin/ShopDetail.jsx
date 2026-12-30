@@ -7,7 +7,8 @@ import { api } from '../../lib/api';
 import { dateOnly, dateTime, inr } from '../../lib/format';
 import StatusBadge from '../../components/StatusBadge';
 import Spinner from '../../components/Spinner';
-import { PageHead } from './ui';
+import { PageHead, shopStatusDialog } from './ui';
+import { confirmDialog } from '../../lib/dialog';
 
 export default function ShopDetail() {
   const { id } = useParams();
@@ -25,10 +26,10 @@ export default function ShopDetail() {
   const s = d.shop;
 
   const run = async (fn, msg) => { try { await fn(); toast.success(msg); load(); } catch (e) { toast.error(e.message); } };
-  const adjust = (sign) => {
+  const adjust = async (sign) => {
     const n = Math.abs(Number(days) || 0);
     if (!n) return toast.error('Enter Days');
-    if (sign < 0 && !window.confirm(`Remove ${n} Days From ${s.name}? If It Reaches Today, The Plan Expires.`)) return null;
+    if (sign < 0 && !(await confirmDialog({ title: `Remove ${n} Days?`, message: `From ${s.name}. If It Reaches Today, The Plan Expires.`, tone: 'warning', confirmText: 'Remove Days' }))) return null;
     return run(() => api(`/admin/shops/${id}/adjust`, { method: 'POST', auth: 'admin', body: { days: sign * n } }), sign > 0 ? `Added ${n} Days` : `Removed ${n} Days`);
   };
   const deleteShop = async () => {
@@ -43,7 +44,10 @@ export default function ShopDetail() {
     }
   };
   const assign = () => planId && run(() => api(`/admin/shops/${id}/assign-plan`, { method: 'POST', auth: 'admin', body: { planId } }), 'Plan Assigned');
-  const toggle = () => run(() => api(`/admin/shops/${id}/status`, { method: 'PATCH', auth: 'admin', body: { status: s.status === 'active' ? 'suspended' : 'active' } }), 'Status Updated');
+  const toggle = async () => {
+    const body = await shopStatusDialog(s);
+    if (body) run(() => api(`/admin/shops/${id}/status`, { method: 'PATCH', auth: 'admin', body }), body.status === 'suspended' ? 'Shop Suspended' : 'Shop Activated');
+  };
   const webUrl = `${window.location.origin}/s/${s.slug}`;
 
   return (
@@ -64,6 +68,7 @@ export default function ShopDetail() {
           <p><span className="text-ink-mute">Last Login:</span> {dateTime(s.owner?.lastLoginAt)}</p>
           <p><span className="text-ink-mute">Jobs:</span> {d.jobsTotal} Total · {d.jobsToday} Today</p>
           <p className="flex items-center gap-2"><span className="text-ink-mute">Status:</span> <StatusBadge status={s.status} /></p>
+          {s.status === 'suspended' && s.suspendedReason && <p className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-700"><span className="font-semibold">Suspended:</span> {s.suspendedReason}</p>}
         </div>
         <div className="card p-5">
           <h2 className="font-bold">Subscription</h2>

@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Razorpay = require('razorpay');
 const { env } = require('../config/env');
 const { Payment, Plan } = require('../models');
@@ -31,33 +32,53 @@ function verifyWebhookSignature(rawBody, signature) {
 }
 
 /**
- * Marks a payment as paid exactly once (idempotent) and starts / stacks the subscription.
- * Used by Razorpay verify, Razorpay webhook and superadmin approve of manual UPI.
+ * Marks a payment as paid and adds the subscription in ONE transaction: both happen or neither does.
+ * A Razorpay payment marked "failed" (first attempt declined, or 24h cleanup) can still be completed,
+ * because every Razorpay caller has already verified the signature.
  */
 async function completePayment(paymentFilter, extra = {}) {
-  const payment = await Payment.findOneAndUpdate(
-    { ...paymentFilter, status: { $in: ['created', 'pending'] } },
-    { $set: { status: 'paid', paidAt: new Date(), ...extra } },
-    { new: true }
-  );
-  if (!payment) {
+  const run = async (session) => {
+    const { status: _ignored, ...filter } = paymentFilter;
+    const payment = await Payment.findOneAndUpdate(
+      { ...filter, $or: [{ status: { $in: ['created', 'pending'] } }, { method: 'razorpay', status: 'failed' }] },
+      { $set: { status: 'paid', paidAt: new Date(), ...extra } },
+      { new: true, session }
+    );
+    if (!payment) return null;
+    let days = payment.planSnapshot?.durationDays; // what the shop actually bought
+    if (!days) days = (await Plan.findById(payment.plan).session(session))?.durationDays;
+    const { subscription, shop } = await addSubscription({
+      shopId: payment.shop, plan: payment.plan, days, source: payment.method,
+      payment: payment._id, createdBy: extra.reviewedBy || null, session,
+    });
+    payment.subscription = subscription._id;
+    await payment.save({ session });
+    return { payment, subscription, shop, alreadyDone: false };
+  };
+
+  const result = await inTransaction(run);
+  if (!result) {
     const existing = await Payment.findOne(paymentFilter);
     return { payment: existing, alreadyDone: existing?.status === 'paid' };
   }
-  const plan = await Plan.findById(payment.plan);
-  const days = plan ? plan.durationDays : payment.planSnapshot.durationDays;
-  const { subscription, shop } = await addSubscription({
-    shopId: payment.shop,
-    plan: payment.plan,
-    days,
-    source: payment.method,
-    payment: payment._id,
-    createdBy: extra.reviewedBy || null,
-  });
-  payment.subscription = subscription._id;
-  await payment.save();
-  await consumeCoupon(payment.couponCode);
-  return { payment, subscription, shop, alreadyDone: false };
+  // outside the transaction: a counter error must never undo a paid plan
+  if (result.payment.method !== 'coupon') await consumeCoupon(result.payment.couponCode).catch((e) => console.error('[coupon]', e.message));
+  return result;
+}
+
+async function inTransaction(fn) {
+  const session = await mongoose.startSession();
+  try {
+    let out;
+    await session.withTransaction(async () => { out = await fn(session); });
+    return out;
+  } catch (e) {
+    // a single local MongoDB (no replica set) has no transactions. Atlas always has them.
+    if (e.code === 20 && !env.isProd) return fn(null);
+    throw e;
+  } finally {
+    await session.endSession();
+  }
 }
 
 module.exports = { razorpay, verifyCheckoutSignature, verifyWebhookSignature, completePayment };

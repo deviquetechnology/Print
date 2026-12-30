@@ -6,6 +6,7 @@ import { dateOnly } from '../../lib/format';
 import Modal from '../../components/Modal';
 import StatusBadge from '../../components/StatusBadge';
 import { PageHead, Toggle, toDateInput } from './ui';
+import { confirmDialog } from '../../lib/dialog';
 
 const EMPTY = { code: '', percent: 10, maxUses: 0, validTill: '', active: true };
 
@@ -26,7 +27,7 @@ export default function Coupons() {
       load();
     } catch (err) { toast.error(err.message); }
   };
-  const del = async (c) => { if (window.confirm(`Delete ${c.code}?`)) { await api(`/admin/coupons/${c._id}`, { method: 'DELETE', auth: 'admin' }); load(); } };
+  const del = async (c) => { if (await confirmDialog({ title: `Delete Coupon ${c.code}?`, message: 'Shops Will Not Be Able To Use This Code Anymore.', tone: 'danger', confirmText: 'Delete Coupon' })) { await api(`/admin/coupons/${c._id}`, { method: 'DELETE', auth: 'admin' }); load(); } };
   const expired = (c) => c.validTill && new Date(c.validTill) < new Date();
 
   return (

@@ -42,6 +42,8 @@ const printSettings = z.object({
 // per-file override: every field optional, null = use shop default
 const printOverride = z.object(Object.fromEntries(Object.entries(printSettings.shape).map(([k, v]) => [k, v.nullable().optional()])));
 
+const acceptedAgreements = z.array(z.object({ id: objectId, version: z.coerce.number().int().min(1) })).max(50).optional().default([]);
+
 const money = z.coerce.number().min(0).max(10000);
 const rateRow = z.object({ bwSingle: money, bwDouble: money, colorSingle: money, colorDouble: money }).partial();
 const upiId = z.string().trim().max(60).refine((v) => v === '' || /^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(v), 'Invalid UPI Id');
@@ -111,6 +113,23 @@ module.exports = {
     address: z.string().trim().max(250).optional().default(''),
     captchaId: z.string().max(200).optional(),
     captchaText: z.string().trim().max(10).optional(),
+    agreements: acceptedAgreements,
+  }),
+  googleLogin: z.object({ credential: z.string().min(20).max(4096) }),
+  // Google sign-up: only the Google credential + ticked agreements. Shop details are filled later in Settings.
+  googleRegister: z.object({
+    credential: z.string().min(20).max(4096),
+    shopName: z.string().trim().max(100).optional().default(''),
+    agreements: acceptedAgreements,
+  }),
+  agreementAccept: z.object({ agreements: acceptedAgreements }),
+  agreement: z.object({
+    title: z.string().trim().min(2).max(150),
+    slug: z.string().trim().toLowerCase().max(80).regex(/^[a-z0-9-]*$/, 'Slug: Only a-z, 0-9 And -').optional().default(''),
+    content: z.string().trim().min(10, 'Agreement Text Is Too Short').max(50000),
+    active: z.boolean().optional().default(true),
+    required: z.boolean().optional().default(true),
+    sortOrder: z.coerce.number().int().min(0).max(1000).optional().default(0),
   }),
   registrationEmail: z.object({
     email: z.string().trim().toLowerCase().email(),
@@ -131,12 +150,13 @@ module.exports = {
     captchaId: z.string().max(200).optional(),
     captchaText: z.string().trim().max(10).optional(),
   }),
-  changePassword: z.object({ currentPassword: z.string().min(1).max(100), newPassword: password }),
+  // currentPassword may be empty only for Google accounts that never set a password
+  changePassword: z.object({ currentPassword: z.string().max(100).optional().default(''), newPassword: password }),
   jobCreate: z.object({
     customerName: z.string().trim().max(60).optional().default(''),
     customerPhone: phone.optional().default(''),
     note: z.string().trim().max(500).optional().default(''),
-    retentionHours: z.coerce.number().refine((v) => [1, 6, 12, 24].includes(v), 'Choose 1, 6, 12 Or 24 Hours').default(24),
+    retentionHours: z.coerce.number().optional(), // ignored: files always auto delete after FILE_RETENTION_MINUTES
     options: z.string().max(20000).optional().default('[]'),
   }),
   plan: z.object({
@@ -188,6 +208,7 @@ module.exports = {
   assignPlan: z.object({ planId: objectId, note: z.string().trim().max(300).optional().default('') }),
   reject: z.object({ reason: z.string().trim().min(3).max(300) }),
   shopProfile: z.object({
+    ownerName: z.string().trim().min(2).max(80).optional(),
     name: z.string().trim().min(2).max(100).optional(),
     phone: phone.optional(),
     address: z.string().trim().max(250).optional(),

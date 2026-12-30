@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { useOutletContext } from "react-router-dom";
+import { useLocation, useOutletContext } from "react-router-dom";
+import { useShopAuth } from "../../lib/auth";
 import toast from "react-hot-toast";
 import { IndianRupee, Printer, Trash2, Upload } from "lucide-react";
 import { api, assetUrl } from "../../lib/api";
@@ -525,17 +526,21 @@ function PrintDefaultsCard() {
 
 export default function Settings() {
   const { shop, refresh } = useOutletContext();
-  const [f, setF] = useState({ name: "", phone: "", city: "", address: "" });
+  const { user } = useShopAuth();
+  const loc = useLocation();
+  const [f, setF] = useState({ ownerName: "", name: "", phone: "", city: "", address: "" });
   const [busy, setBusy] = useState(false);
+  const incomplete = shop && (!shop.phone || !shop.city || !shop.address);
   useEffect(() => {
     if (shop)
       setF({
+        ownerName: user?.name || "",
         name: shop.name || "",
         phone: shop.phone || "",
         city: shop.city || "",
         address: shop.address || "",
       });
-  }, [shop]);
+  }, [shop, user?.name]);
   const save = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -552,9 +557,33 @@ export default function Settings() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <h1 className="text-2xl font-extrabold">Settings</h1>
+      {(loc.state?.completeProfile || incomplete) && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          Complete Your Shop Details (Shop Name, Mobile, City, Address). Customers See Them On Your Upload Page And Bills.
+        </div>
+      )}
       <div className="card p-6">
         <h2 className="mb-4 font-bold">Shop Details</h2>
         <form onSubmit={save} className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="label">Owner Name</label>
+            <input
+              className="input"
+              required
+              minLength={2}
+              value={f.ownerName}
+              onChange={(e) => setF({ ...f, ownerName: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="label">Login Email</label>
+            <div className="input flex items-center justify-between gap-2 bg-slate-50 text-ink-soft">
+              <span className="truncate">{user?.email}</span>
+              {user?.authProvider === "google" && (
+                <span className="chip shrink-0 bg-white text-ink-soft ring-1 ring-slate-200">Google</span>
+              )}
+            </div>
+          </div>
           <div className="sm:col-span-2">
             <label className="label">Shop Name</label>
             <input
@@ -565,9 +594,11 @@ export default function Settings() {
             />
           </div>
           <div>
-            <label className="label">Phone</label>
+            <label className="label">Mobile</label>
             <input
               className="input"
+              inputMode="tel"
+              placeholder="98XXXXXXXX"
               value={f.phone}
               onChange={(e) => setF({ ...f, phone: e.target.value })}
             />
@@ -602,8 +633,11 @@ export default function Settings() {
       <PricingCard />
       <PrintDefaultsCard />
       <div className="card p-6">
-        <h2 className="mb-4 font-bold">Change Password</h2>
-        <PasswordForm auth="shop" />
+        <h2 className={`font-bold ${user?.passwordSet === false ? "mb-1" : "mb-4"}`}>{user?.passwordSet === false ? "Set A Password" : "Change Password"}</h2>
+        {user?.passwordSet === false && (
+          <p className="mb-4 text-sm text-ink-soft">You Signed Up With Google. Set A Password To Also Login With Email And Password.</p>
+        )}
+        <PasswordForm auth="shop" noCurrent={user?.passwordSet === false} onDone={refresh} />
       </div>
     </div>
   );

@@ -6,12 +6,16 @@ const { activationCode } = require('../utils/codes');
 const { istDateString } = require('../utils/time');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
-const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, Setting } = require('../models');
+const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, Setting, Agreement, AgreementAcceptance, Session } = require('../models');
+const { seedDefaultAgreements } = require('../services/agreements');
+const { slugify } = require('../utils/codes');
 const { addSubscription, adjustSubscription, subscriptionStatus } = require('../services/subscription');
 const { uniqueSlug } = require('./auth');
 const { deleteJobFiles } = require('../services/cleanup');
 const { completePayment } = require('../services/payments');
 const storage = require('../services/storage');
+const { setShopStatus } = require('../services/shopStatus');
+const { clientIp } = require('../middleware/rateLimit');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('superadmin'));
@@ -70,10 +74,16 @@ router.get('/shops/:id', asyncHandler(async (req, res) => {
   res.json({ shop: { ...shop.toJSON(), subscription: subscriptionStatus(shop) }, subscriptions, payments, jobsTotal, jobsToday });
 }));
 
-router.patch('/shops/:id/status', validate(S.z.object({ status: S.z.enum(['active', 'suspended']) })), asyncHandler(async (req, res) => {
-  const shop = await Shop.findByIdAndUpdate(req.params.id, { status: req.body.status }, { new: true });
-  if (!shop) throw new HttpError(404, 'Shop Not Found');
-  res.json({ shop });
+router.patch('/shops/:id/status', validate(S.z.object({
+  status: S.z.enum(['active', 'suspended']),
+  reason: S.z.string().trim().max(240).optional(),
+  signOut: S.z.boolean().optional(),
+})), asyncHandler(async (req, res) => {
+  if (!/^[a-f0-9]{24}$/i.test(req.params.id)) throw new HttpError(404, 'Shop Not Found');
+  const { shop, signedOut } = await setShopStatus(req.params.id, req.body.status, {
+    by: req.user, ip: clientIp(req), reason: req.body.reason, signOut: req.body.signOut !== false,
+  });
+  res.json({ shop, signedOut });
 }));
 
 router.post('/shops/:id/extend', validate(S.extend), asyncHandler(async (req, res) => {
@@ -139,6 +149,7 @@ router.delete('/shops/:id', asyncHandler(async (req, res) => {
     Job.deleteMany({ shop: shop._id }),
     Subscription.deleteMany({ shop: shop._id }),
     User.deleteMany({ $or: [{ _id: shop.owner }, { shop: shop._id }], role: 'shopkeeper' }),
+    Session.deleteMany({ user: shop.owner }),
   ]);
   await Shop.deleteOne({ _id: shop._id });
   res.json({ ok: true, deleted: { jobs: jobsDel.deletedCount, paymentsKept: payRes.modifiedCount }, fileErrors });
@@ -327,6 +338,85 @@ router.post('/settings/upi-qr', imageUpload.single('qr'), verifyMagic, asyncHand
   await s.save();
   if (old) storage.destroy({ resourceType: 'image', deliveryType: 'upload', ...old }).catch(() => {});
   res.json({ settings: s });
+}));
+
+// ---------------- Agreements & Consent ----------------
+// Shown as tick boxes on the Register page. Editing the title / text publishes a new version
+// (v1 -> v2) and every shop is asked to accept it again on next dashboard visit.
+const agreementOut = async (list) => {
+  const counts = await AgreementAcceptance.aggregate([
+    { $match: { agreement: { $in: list.map((a) => a._id) } } },
+    { $group: { _id: { agreement: '$agreement', version: '$version' }, n: { $sum: 1 } } },
+  ]);
+  return list.map((a) => {
+    const mine = counts.filter((c) => String(c._id.agreement) === String(a._id));
+    return {
+      ...a,
+      acceptances: mine.reduce((sum, c) => sum + c.n, 0),
+      currentAcceptances: mine.filter((c) => c._id.version === a.version).reduce((sum, c) => sum + c.n, 0),
+    };
+  });
+};
+
+async function uniqueAgreementSlug(wanted, title, exceptId) {
+  const base = (wanted || slugify(title) || 'agreement').slice(0, 70);
+  for (let i = 0; i < 20; i += 1) {
+    const slug = i === 0 ? base : `${base}-${i + 1}`;
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await Agreement.exists({ slug, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }))) return slug;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+router.get('/agreements', asyncHandler(async (_req, res) => {
+  await seedDefaultAgreements();
+  const list = await Agreement.find().sort({ sortOrder: 1, createdAt: 1 }).lean();
+  res.json({ agreements: await agreementOut(list) });
+}));
+
+router.post('/agreements', validate(S.agreement), asyncHandler(async (req, res) => {
+  const b = req.body;
+  const agreement = await Agreement.create({ ...b, slug: await uniqueAgreementSlug(b.slug, b.title), version: 1, publishedAt: new Date() });
+  res.status(201).json({ agreement });
+}));
+
+router.put('/agreements/:id', validate(S.agreement.partial()), asyncHandler(async (req, res) => {
+  const a = await Agreement.findById(req.params.id);
+  if (!a) throw new HttpError(404, 'Agreement Not Found');
+  const b = req.body;
+  const textChanged = (b.title !== undefined && b.title !== a.title) || (b.content !== undefined && b.content !== a.content);
+  if (b.title !== undefined) a.title = b.title;
+  if (b.content !== undefined) a.content = b.content;
+  if (b.active !== undefined) a.active = b.active;
+  if (b.required !== undefined) a.required = b.required;
+  if (b.sortOrder !== undefined) a.sortOrder = b.sortOrder;
+  if (b.slug) a.slug = await uniqueAgreementSlug(b.slug, a.title, a._id);
+  if (textChanged) { a.version += 1; a.publishedAt = new Date(); }
+  await a.save();
+  res.json({ agreement: a, newVersion: textChanged });
+}));
+
+router.patch('/agreements/:id/active', validate(S.z.object({ active: S.z.boolean() })), asyncHandler(async (req, res) => {
+  const a = await Agreement.findByIdAndUpdate(req.params.id, { active: req.body.active }, { new: true });
+  if (!a) throw new HttpError(404, 'Agreement Not Found');
+  res.json({ agreement: a });
+}));
+
+// Acceptance records are kept (audit trail) even when the agreement text is deleted
+router.delete('/agreements/:id', asyncHandler(async (req, res) => {
+  const a = await Agreement.findByIdAndDelete(req.params.id);
+  if (!a) throw new HttpError(404, 'Agreement Not Found');
+  res.json({ ok: true });
+}));
+
+router.get('/agreements/:id/acceptances', asyncHandler(async (req, res) => {
+  const { p, limit, skip } = page(req);
+  const filter = { agreement: req.params.id };
+  const [items, total] = await Promise.all([
+    AgreementAcceptance.find(filter).sort({ acceptedAt: -1 }).skip(skip).limit(limit).populate('user', 'name email').lean(),
+    AgreementAcceptance.countDocuments(filter),
+  ]);
+  res.json({ items, total, page: p, limit });
 }));
 
 module.exports = router;

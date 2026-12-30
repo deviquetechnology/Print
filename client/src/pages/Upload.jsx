@@ -280,7 +280,7 @@ function uploadOnce(url, form, idemKey, onProgress) {
       try { data = JSON.parse(xhr.responseText); } catch { /* ignore */ }
       if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
       const retry = xhr.status >= 502 || xhr.status === 0 || ['IDEMPOTENCY_RETRY', 'IDEMPOTENCY_IN_PROGRESS', 'STORAGE_ERROR', 'ABORTED'].includes(data.code);
-      return fail(data.error || (xhr.status >= 502 ? 'Server Is Starting. Retrying…' : 'Upload Failed. Please Try Again.'), retry, xhr.status);
+      return fail(data.error || (xhr.status >= 502 ? 'Connection Problem. Retrying…' : 'Upload Failed. Please Try Again.'), retry, xhr.status);
     };
     xhr.onerror = () => fail('Network Error. Please Check Your Internet.', true);
     xhr.onabort = () => fail('Server Is Taking Too Long.', true);
@@ -483,7 +483,7 @@ export default function UploadPage() {
     setProgress(0);
     setPhase('Connecting…');
     try {
-      await wakeServer(() => setPhase('Server Is Starting, Please Wait… (Up To 1 Minute)'));
+      await wakeServer(() => setPhase('Connecting… Please Wait'));
       setPhase('');
       const d = await uploadWithRetry(`${API_BASE}/public/shops/${slug}/jobs`, fd, idemRef.current, (p) => { setProgress(p); setPhase(p >= 100 ? 'Saving Your Order…' : ''); }, (n) => setPhase(`Connection Problem. Retrying (${n})…`));
       idemRef.current = null;
@@ -576,17 +576,7 @@ export default function UploadPage() {
             )}
 
             <div className="card space-y-4 p-5">
-              <div>
-                <label className="label">Keep File For</label>
-                <div className="seg">
-                  {RETENTION.map((h) => (
-                    <button type="button" key={h} data-active={form.retentionHours === h} onClick={() => setForm({ ...form, retentionHours: h })}>
-                      {h === 24 ? '1 Day' : `${h} Hr`}
-                    </button>
-                  ))}
-                </div>
-                <p className="mt-1.5 text-xs text-ink-mute">Files Are Deleted Automatically After This Time.</p>
-              </div>
+              <p className="text-xs text-ink-mute">Files Are Deleted Automatically After 15 Minutes.</p>
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label">Name (Optional)</label>

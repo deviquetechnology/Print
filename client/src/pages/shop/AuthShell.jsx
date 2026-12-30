@@ -76,7 +76,7 @@ export default function AuthShell({ title, subtitle, children, showPrintAnimatio
           {showPrintAnimation && <PrintAnimation />}
         </div>
         <div className="relative space-y-4">
-          {[[QrCode, 'Your Own Shop QR Code'], [Printer, 'One Click Printing'], [Timer, 'Files Auto Delete In 1–24 Hours']].map(([I, t]) => (
+          {[[QrCode, 'Your Own Shop QR Code'], [Printer, 'One Click Printing'], [Timer, 'Files Auto Delete In 15 Minutes']].map(([I, t]) => (
             <div key={t} className="flex items-center gap-3 rounded-2xl bg-white/10 p-4 ring-1 ring-white/15 backdrop-blur"><I size={20} /> <span className="font-semibold">{t}</span></div>
           ))}
           <p className="pt-4 text-sm text-brand-100">Devique Print By Devique Technology</p>

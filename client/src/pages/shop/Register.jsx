@@ -1,15 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import AuthShell from './AuthShell';
 import Captcha from '../../components/Captcha';
 import OtpInput from '../../components/OtpInput';
-import { api } from '../../lib/api';
+import PasswordInput from '../../components/PasswordInput';
+import GoogleButton, { OrDivider } from '../../components/GoogleButton';
+import AgreementCheckbox, { acceptedList, useAgreements } from '../../components/AgreementCheckbox';
+import { api, tokens } from '../../lib/api';
+
+// email + name from the Google ID token, only to show "Signing up as ..." (the server verifies the token)
+function googleProfile(credential) {
+  try {
+    const part = credential.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = decodeURIComponent(atob(part).split('').map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`).join(''));
+    const p = JSON.parse(json);
+    return { email: p.email || '', name: p.name || '', picture: p.picture || '' };
+  } catch {
+    return { email: '', name: '', picture: '' };
+  }
+}
 import { useShopAuth } from '../../lib/auth';
 
 export default function Register() {
   const nav = useNavigate();
+  const loc = useLocation();
   const { user, signIn } = useShopAuth();
+  const terms = useAgreements();
+  const [agreed, setAgreed] = useState(false);
+  // Google credential waiting for the agreement tick (also arrives from the Login page)
+  const [google, setGoogle] = useState(() => (loc.state?.googleCredential ? { credential: loc.state.googleCredential, ...googleProfile(loc.state.googleCredential) } : null));
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [f, setF] = useState({ shopName: '', name: '', email: '', phone: '', city: '', address: '', password: '' });
   const [busy, setBusy] = useState(false);
   const [cap, setCap] = useState({});
@@ -30,12 +51,57 @@ export default function Register() {
 
   if (user) return <Navigate to="/dashboard" replace />;
 
+  const mustAgree = terms.list.some((a) => a.required);
+  const agreementsOk = !mustAgree || agreed;
+  const agreements = agreed ? acceptedList(terms.list) : [];
+
+  const googleSignUp = async (credential) => {
+    if (!agreementsOk) {
+      setError('Please Tick The Agreement Box To Create Your Account');
+      toast.error('Please Accept The Agreement First');
+      return;
+    }
+    setError('');
+    setGoogleBusy(true);
+    try {
+      const d = await api('/auth/google/register', { method: 'POST', body: { credential, agreements } });
+      if (d.user.role === 'superadmin') {
+        tokens.clear('shop'); tokens.set('admin', d.token); nav('/admin', { replace: true }); return;
+      }
+      tokens.clear('admin');
+      signIn(d);
+      if (d.existing) {
+        toast.success(`Welcome Back, ${d.shop?.name || d.user.name}`);
+        nav('/dashboard', { replace: true });
+      } else {
+        toast.success('Shop Created! Add Your Shop Details In Settings.');
+        nav('/dashboard/settings', { replace: true, state: { completeProfile: true } });
+      }
+    } catch (err) {
+      setError(err.message);
+      toast.error(err.message);
+      if (err.code === 'GOOGLE_BAD_TOKEN') setGoogle(null);
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const onGoogle = (credential) => {
+    const g = { credential, ...googleProfile(credential) };
+    setGoogle(g);
+    if (agreementsOk) googleSignUp(credential);
+  };
+
   const submit = async (e) => {
     e.preventDefault();
+    if (!agreementsOk) {
+      setError('Please Tick The Agreement Box To Create Your Account');
+      return;
+    }
     setError('');
     setBusy(true);
     try {
-      const d = await api('/auth/register', { method: 'POST', body: { ...f, ...cap } });
+      const d = await api('/auth/register', { method: 'POST', body: { ...f, ...cap, agreements } });
       setOtpStep(true);
       setOtp('');
       setResendSeconds(d.resendAfter || 60);
@@ -115,7 +181,29 @@ export default function Register() {
           </div>
           <p className="text-center text-xs text-ink-mute">Check your inbox and spam folder. Never share this code with anyone.</p>
         </form>
+      ) : google ? (
+        <div className="space-y-4">
+          <div className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3.5">
+            {google.picture ? <img src={google.picture} alt="" className="h-10 w-10 rounded-full" referrerPolicy="no-referrer" /> : <span className="grid h-10 w-10 place-items-center rounded-full bg-brand-50 font-bold text-brand-700">{(google.name || google.email || 'G')[0].toUpperCase()}</span>}
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-bold">{google.name || 'Google Account'}</p>
+              <p className="truncate text-xs text-ink-soft">{google.email}</p>
+            </div>
+          </div>
+          <p className="text-xs text-ink-mute">Your Shop Is Created Right Away. Add Shop Name, Mobile, City And Address Anytime In Settings.</p>
+          <AgreementCheckbox agreements={terms.list} checked={agreed} onChange={(v) => { setAgreed(v); setError(''); }} disabled={googleBusy} />
+          {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
+          <button type="button" className="btn-primary btn-lg w-full" disabled={googleBusy || terms.loading || !agreementsOk} onClick={() => googleSignUp(google.credential)}>
+            {googleBusy ? 'Creating Account…' : 'Create Shop Account With Google'}
+          </button>
+          <button type="button" className="w-full text-sm text-ink-soft hover:text-brand-700" onClick={() => { setGoogle(null); setError(''); }} disabled={googleBusy}>
+            Use Email And Password Instead
+          </button>
+        </div>
       ) : (
+      <>
+      <GoogleButton text="signup_with" onCredential={onGoogle} disabled={googleBusy} />
+      <OrDivider label="Or Register With Email" />
       <form onSubmit={submit} className="space-y-3.5">
         <div><label className="label">Shop Name</label><input required minLength={2} className="input" value={f.shopName} onChange={set('shopName')} placeholder="Sharma Xerox Centre" /></div>
         <div className="grid grid-cols-2 gap-3">
@@ -127,11 +215,14 @@ export default function Register() {
           <div><label className="label">Address</label><input className="input" value={f.address} onChange={set('address')} /></div>
         </div>
         <div><label className="label">Email</label><input type="email" required className="input" value={f.email} onChange={set('email')} autoComplete="email" /></div>
-        <div><label className="label">Password</label><input type="password" required minLength={8} className="input" value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Min 8, Letters + Numbers" /></div>
+        <div><label className="label">Password</label><PasswordInput required minLength={8} value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Min 8, Letters + Numbers" /></div>
         <Captcha ref={capRef} onChange={setCap} />
+        <AgreementCheckbox agreements={terms.list} checked={agreed} onChange={(v) => { setAgreed(v); setError(''); }} disabled={busy} />
         {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
-        <button className="btn-primary btn-lg w-full" disabled={busy}>{busy ? 'Sending Code…' : 'Send Verification Code'}</button>
+        <button className="btn-primary btn-lg w-full" disabled={busy || terms.loading || !agreementsOk}>{busy ? 'Sending Code…' : 'Send Verification Code'}</button>
+        {!agreementsOk && <p className="-mt-1 text-center text-xs text-ink-mute">Tick The Agreement Box To Continue.</p>}
       </form>
+      </>
       )}
       <p className="mt-6 text-center text-sm text-ink-soft">Already Registered? <Link to="/login" className="font-semibold text-brand-700">Login</Link></p>
     </AuthShell>

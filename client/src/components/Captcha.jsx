@@ -30,12 +30,12 @@ const Captcha = forwardRef(function Captcha({ onChange }, ref) {
   const svgUrl = cap?.svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(cap.svg)}` : null;
   return (
     <div>
-      <label className="label flex items-center gap-1.5"><ShieldCheck size={14} className="text-brand-600" /> Type The Letters You See</label>
-      <div className="flex items-center gap-2">
-        <div className="grid h-14 w-40 shrink-0 place-items-center overflow-hidden rounded-xl border border-slate-200 bg-brand-50">
-          {svgUrl ? <img src={svgUrl} alt="Captcha" className="h-14 w-40 select-none" draggable={false} /> : <span className="text-xs text-ink-mute">{err || 'Loading…'}</span>}
+      <label className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-ink-soft"><ShieldCheck size={15} className="text-ink-soft" /> Type The Letters You See</label>
+      <div className="flex items-center gap-3">
+        <div className="grid h-16 w-[200px] shrink-0 place-items-center overflow-hidden rounded-2xl border border-indigo-100 bg-[#eef0ff] shadow-sm">
+          {svgUrl ? <img src={svgUrl} alt="Captcha" className="h-16 w-[200px] select-none" draggable={false} /> : <span className="text-xs text-ink-mute">{err || 'Loading…'}</span>}
         </div>
-        <button type="button" className="btn-outline h-11 w-11 shrink-0 p-0" onClick={reload} aria-label="New Captcha" title="New Captcha"><RefreshCw size={16} /></button>
+        <button type="button" className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl border border-slate-200 bg-white text-ink shadow-sm transition hover:bg-slate-50 active:rotate-180" onClick={reload} aria-label="New Captcha" title="New Captcha"><RefreshCw size={20} /></button>
       </div>
       <input
         required

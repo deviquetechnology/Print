@@ -7,7 +7,7 @@ import { dateOnly } from '../../lib/format';
 import StatusBadge from '../../components/StatusBadge';
 import Spinner from '../../components/Spinner';
 import Modal from '../../components/Modal';
-import { PageHead, Pager } from './ui';
+import { PageHead, Pager, shopStatusDialog } from './ui';
 
 const EMPTY = { ownerName: '', shopName: '', email: '', phone: '', password: '', city: '', planId: '' };
 
@@ -70,9 +70,13 @@ export default function Shops() {
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [load]);
 
   const toggle = async (s) => {
-    const next = s.status === 'active' ? 'suspended' : 'active';
-    if (!window.confirm(`${next === 'suspended' ? 'Suspend' : 'Activate'} ${s.name}?`)) return;
-    try { await api(`/admin/shops/${s._id}/status`, { method: 'PATCH', auth: 'admin', body: { status: next } }); load(); } catch (e) { toast.error(e.message); }
+    const body = await shopStatusDialog(s);
+    if (!body) return;
+    try {
+      const r = await api(`/admin/shops/${s._id}/status`, { method: 'PATCH', auth: 'admin', body });
+      toast.success(body.status === 'suspended' ? `${s.name} Suspended${r.signedOut ? ` · ${r.signedOut} Device(s) Signed Out` : ''}` : `${s.name} Activated`);
+      load();
+    } catch (e) { toast.error(e.message); }
   };
 
   return (

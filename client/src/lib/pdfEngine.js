@@ -149,6 +149,24 @@ export function applyFilters(c, { bw = 'off', brightness = 0, contrast = 0, auto
   return c;
 }
 
+/** Covers a selected area and prints replacement text into it on the new PDF. */
+function drawTextOverlays(c, overlays = []) {
+  if (!overlays.length) return c;
+  const ctx = c.getContext('2d');
+  overlays.forEach((t) => {
+    const x = t.x * c.width; const y = t.y * c.height;
+    const w = t.w * c.width; const h = t.h * c.height;
+    ctx.fillStyle = t.background || '#fff';
+    ctx.fillRect(x, y, w, h);
+    const size = Math.max(8, Math.min(h * 0.72, Number(t.fontSize) || h * 0.55));
+    ctx.fillStyle = t.color || '#111827';
+    ctx.font = `${t.bold ? '700 ' : ''}${size}px Arial, sans-serif`;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(t.text || ''), x + Math.max(3, size * 0.12), y + h / 2, Math.max(1, w - size * 0.24));
+  });
+  return c;
+}
+
 const toJpeg = (c, q = 0.9) => new Promise((res) => c.toBlob((b) => b.arrayBuffer().then((a) => res(new Uint8Array(a))), 'image/jpeg', q));
 
 /** "2-5, 7, 10-" -> Set of 0-based indexes (null = all) */
@@ -188,14 +206,15 @@ const fit = (iw, ih, box) => {
 
 /**
  * Builds the final PDF.
- * pages: [{ index, rotate (cw deg), masks: [{ x, y, w, h, color: 'black'|'white' }] in 0..1 of the rotated page, top-left origin }]
+ * pages: [{ index, rotate (cw deg), masks, textOverlays: [{ x, y, w, h, text }] in 0..1 of the rotated page, top-left origin }]
  * opts: { paper, nup: 1|2|4, margin: mm, bw, brightness, contrast, autoFix }
  */
 export async function buildEditedPdf(src, pages, opts = {}) {
   const { PDFDocument, rgb, degrees } = await import('pdf-lib');
   const nup = opts.nup || 1;
   const filters = (opts.bw && opts.bw !== 'off') || opts.brightness || opts.contrast || opts.autoFix;
-  let raster = src.kind === 'image' || src.encrypted || filters;
+  const hasTextOverlays = pages.some((p) => (p.textOverlays || []).some((t) => String(t.text || '').trim()));
+  let raster = src.kind === 'image' || src.encrypted || filters || hasTextOverlays;
   const out = await PDFDocument.create();
   let srcDoc = null;
   if (!raster) {
@@ -226,9 +245,10 @@ export async function buildEditedPdf(src, pages, opts = {}) {
       // eslint-disable-next-line no-await-in-loop
       let c = rotateCanvas(await renderPage(src, p.index, RASTER_DPI), r);
       if (filters) c = applyFilters(c, opts);
+      c = drawTextOverlays(c, p.textOverlays);
       // eslint-disable-next-line no-await-in-loop
       const img = await out.embedJpg(await toJpeg(c));
-      sheet.drawImage(img, { x: box.x, y: box.y, width: box.w, height: box.h });
+      sheet.drawImage(img, box);
     } else {
       // eslint-disable-next-line no-await-in-loop
       const [emb] = await out.embedPdf(srcDoc, [p.index]);

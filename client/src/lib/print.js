@@ -2,14 +2,13 @@ import { api } from './api';
 import { fileKind } from './format';
 import { imagePrintHtml, loadImageSize, relayoutPdf, textPrintHtml, PRINT_DEFAULTS } from './printFormat';
 
-export const desktop = typeof window !== 'undefined' ? window.deviqueDesktop || null : null;
 
 export async function fetchJobFile(jobId, fileId) {
   const res = await api(`/shop/jobs/${jobId}/files/${fileId}`, { auth: 'shop', raw: true });
   return res.blob();
 }
 
-/** Word -> PDF on the server. null when the server has no converter */
+/** Word -> PDF on the server. null when the server has no converter. */
 export async function fetchWordAsPdf(job, file) {
   try {
     const res = await api(`/shop/jobs/${job._id}/files/${file._id}/pdf`, { auth: 'shop', raw: true });
@@ -20,32 +19,30 @@ export async function fetchWordAsPdf(job, file) {
 
 const kindOf = (file) => (file.mimeType === 'text/plain' || /\.txt$/i.test(file.originalName) ? 'text' : fileKind(file.mimeType, file.originalName));
 
-const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
-  const r = new FileReader();
-  r.onload = () => resolve(r.result);
-  r.onerror = reject;
-  r.readAsDataURL(blob);
-});
-
 /**
  * Builds what will actually be printed, with the file's print settings applied.
  *  -> { type: 'html', html, dataHtml? } for images / text
  *  -> { type: 'pdf', blob, changed } for PDFs
- *  -> { type: 'doc' } for Word files (browser cannot render them)
+ *  -> { type: 'pdf' } for Word files when the server has LibreOffice
+ *  -> { type: 'doc' } as a safe download fallback when conversion is unavailable
  */
-export async function buildPrintable(job, file, blob, { forDesktop = false } = {}) {
+export async function buildPrintable(job, file, blob) {
   const s = { ...PRINT_DEFAULTS, ...(file.print || {}) };
   const paper = file.options?.paperSize || 'A4';
   const kind = kindOf(file);
   if (kind === 'image') {
-    const src = forDesktop ? await blobToDataUrl(blob) : URL.createObjectURL(blob);
+    const src = URL.createObjectURL(blob);
     const natural = await loadImageSize(src);
-    return { type: 'html', html: imagePrintHtml(src, s, paper, natural), revoke: forDesktop ? null : src };
+    return { type: 'html', html: imagePrintHtml(src, s, paper, natural), revoke: src };
   }
   if (kind === 'text') return { type: 'html', html: textPrintHtml(await blob.text(), s, paper) };
   if (kind === 'pdf') {
     const r = await relayoutPdf(new Uint8Array(await blob.arrayBuffer()), s, paper, file.options?.pageRange);
     return { type: 'pdf', blob: r.changed ? new Blob([r.bytes], { type: 'application/pdf' }) : blob, changed: r.changed };
+  }
+  if (kind === 'doc') {
+    const converted = await fetchWordAsPdf(job, file);
+    if (converted) return { type: 'pdf', blob: converted, changed: true };
   }
   return { type: 'doc' };
 }
@@ -106,7 +103,7 @@ export function printInIframe(printable, { jobId, title, step } = {}) {
         if (current !== session) return; // already closed with Back To Jobs
         try {
           const w = iframe.contentWindow;
-          // afterprint fires on the iframe window (HTML) and/or the top window (Chrome / Electron)
+          // afterprint fires on the iframe window (HTML) and/or the top window
           try { w.addEventListener('afterprint', session.onAfter); } catch { /* PDF viewer is cross-context */ }
           w.focus();
           w.print();
@@ -128,30 +125,12 @@ export function printInIframe(printable, { jobId, title, step } = {}) {
 }
 
 /**
- * Print one job file. Silent desktop printing (Electron) when a printer is chosen,
- * otherwise the browser print dialog. Word files in the browser -> { needsDownload: true }.
+ * Print one job file in the browser. Word files are converted to PDF by the API
+ * when LibreOffice is available; otherwise the user gets a download fallback.
  */
 export async function printJobFile(job, file, { step } = {}) {
   const blob = await fetchJobFile(job._id, file._id);
-  if (desktop) {
-    const settings = await desktop.getSettings();
-    if (settings?.printerName && settings?.silent) {
-      const p = await buildPrintable(job, file, blob, { forDesktop: true });
-      const data = p.type === 'pdf' ? await p.blob.arrayBuffer() : await blob.arrayBuffer();
-      const r = await desktop.printFile({
-        data,
-        mimeType: file.mimeType,
-        name: file.originalName,
-        options: p.type === 'pdf' ? { ...file.options, pageRange: '' } : file.options,
-        print: file.print,
-        html: p.type === 'html' ? p.html : undefined, relaid: p.type === 'pdf' && p.changed,
-      });
-      if (!r?.ok) throw new Error(r?.error || 'Desktop Print Failed');
-      return { silent: true, printer: settings.printerName };
-    }
-  }
   const p = await buildPrintable(job, file, blob);
-  // Word: downloads and prints from MS Word (Word -> PDF on the server is switched off for now)
   if (p.type === 'doc') return { needsDownload: true };
   await printInIframe(p, { jobId: job._id, title: `Token #${job.token} · ${file.originalName}`, step });
   return { dialog: true };

@@ -5,9 +5,9 @@ const S = require('./schemas');
 const { validate } = require('../utils/validate');
 const { asyncHandler, HttpError } = require('../utils/http');
 const { istDateString, addHours, addDays } = require('../utils/time');
-const { uploadLimiter } = require('../middleware/rateLimit');
+const { uploadLimiter, customerPayIpLimiter } = require('../middleware/rateLimit');
 const QRCode = require('qrcode');
-const { jobUpload, imageUpload, verifyMagic, cleanupTemp } = require('../middleware/upload');
+const { jobUpload, screenshotUpload, verifyMagic, cleanupTemp } = require('../middleware/upload');
 const P = require('../services/jobPricing');
 const { Shop, Plan, Job, Counter, Setting, UploadLock } = require('../models');
 const storage = require('../services/storage');
@@ -41,7 +41,7 @@ router.get('/shops/:slug', asyncHandler(async (req, res) => {
   res.json({
     shop: { name: shop.name, slug: shop.slug, city: shop.city, address: shop.address, phone: shop.phone },
     active: shop.isAcceptingJobs(),
-    limits: { maxFileMb: env.maxFileMb, maxFiles: env.maxFilesPerJob, retentionHours: [1, 6, 12, 24] },
+    limits: { maxFileMb: env.maxFileMb, maxFiles: env.maxFilesPerJob, retentionHours: [env.fileRetentionMinutes / 60], retentionMinutes: env.fileRetentionMinutes },
     pricing: P.publicPricing(shop),
   });
 }));
@@ -178,7 +178,7 @@ router.post(
     }
 
     const now = new Date();
-    const retention = Math.min(24, req.body.retentionHours || 24);
+    const retention = env.fileRetentionMinutes / 60; // fixed: customer files auto delete after 15 minutes
     const expiresAt = addHours(now, retention);
     const tokenDate = istDateString(now);
     const accessKey = crypto.randomBytes(16).toString('hex');
@@ -280,7 +280,7 @@ router.get('/jobs/:id', asyncHandler(async (req, res) => {
 }));
 
 // Customer: "I Have Paid" (UTR + optional screenshot) or "Pay At Shop". Never marks verified.
-router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot'), verifyMagic, validate(S.customerPayment), asyncHandler(async (req, res) => {
+router.post('/jobs/:id/payment', customerPayIpLimiter, uploadLimiter, cleanupTemp, screenshotUpload.single('screenshot'), verifyMagic, validate(S.customerPayment), asyncHandler(async (req, res) => {
   const job = await findCustomerJob(req.params.id, req.body.key);
   if (!job.isDownloadable()) throw new HttpError(410, 'Order Has Expired', 'EXPIRED');
   if (!(job.amount > 0)) throw new HttpError(400, 'Nothing To Pay For This Order', 'NO_AMOUNT');
@@ -297,7 +297,7 @@ router.post('/jobs/:id/payment', uploadLimiter, imageUpload.single('screenshot')
     const dup = await Job.exists({ _id: { $ne: job._id }, shop: job.shop._id, 'payment.utr': utr, 'payment.status': { $in: ['claimed', 'verified'] } });
     if (dup) throw new HttpError(409, 'This UTR Is Already Used For Another Order', 'DUPLICATE_UTR');
     if (req.file) {
-      const meta = await storage.upload({ buffer: req.file.buffer, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: `job-payments/${job.shop._id}`, isPrivate: true });
+      const meta = await storage.upload({ filePath: req.file.path, originalName: req.file.originalname, mimeType: req.file.mimetype, folder: `job-payments/${job.shop._id}`, isPrivate: true });
       if (job.payment.screenshot?.publicId) storage.destroy(job.payment.screenshot).catch(() => {});
       job.payment.screenshot = {
         publicId: meta.publicId, storageProvider: meta.storageProvider, filePath: meta.filePath,

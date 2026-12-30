@@ -4,17 +4,21 @@ const { validate } = require('../utils/validate');
 const { asyncHandler, HttpError } = require('../utils/http');
 const { slugify, randomCode } = require('../utils/codes');
 const { authLimiter, authIpLimiter, captchaLimiter, emailOtpIpLimiter, emailOtpLimiter } = require('../middleware/rateLimit');
-const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
 const { signToken, requireAuth } = require('../middleware/auth');
-const { User, Shop, PendingRegistration, PasswordResetOtp } = require('../models');
+const { User, Shop, PendingRegistration, PasswordResetOtp, LoginChallenge, AuthEvent } = require('../models');
+const { verifyGoogleCredential } = require('../services/google');
+const { activeAgreements, checkAccepted, recordAcceptance, pendingFor, publicView } = require('../services/agreements');
 const { subscriptionStatus } = require('../services/subscription');
 const { createCaptcha, verifyCaptcha } = require('../services/captcha');
-const { sendRegistrationOtp, sendPasswordResetOtp } = require('../services/email');
+const { sendRegistrationOtp, sendPasswordResetOtp, sendLoginSecurityOtp } = require('../services/email');
+const { clientIp } = require('../middleware/rateLimit');
 const { env } = require('../config/env');
 
+const { disconnectUser } = require('../services/realtime');
+const { parseUserAgent, startSession, endSessionBySid, endUserSessions, logActivity } = require('../services/sessions');
+
 const router = express.Router();
-const DUMMY_HASH = bcrypt.hashSync('devique-dummy-password', 12);
 
 async function uniqueSlug(name) {
   const base = slugify(name) || 'shop';
@@ -40,7 +44,7 @@ async function checkCaptcha(body) {
 
 const publicShop = (shop) => shop && {
   id: shop._id, name: shop.name, slug: shop.slug, phone: shop.phone, address: shop.address, city: shop.city,
-  status: shop.status, subscription: subscriptionStatus(shop), currentPlan: shop.currentPlan, trialUsed: shop.trialUsed,
+  status: shop.status, suspendedReason: shop.status === 'suspended' ? (shop.suspendedReason || '') : '', subscription: subscriptionStatus(shop), currentPlan: shop.currentPlan, trialUsed: shop.trialUsed,
 };
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -49,6 +53,53 @@ const OTP_SEND_WINDOW_MS = 60 * 60 * 1000;
 const PENDING_REGISTRATION_TTL_MS = 24 * 60 * 60 * 1000;
 const OTP_MAX_SENDS = 5;
 const OTP_MAX_ATTEMPTS = 5;
+const LOGIN_OTP_TTL_MS = 10 * 60 * 1000;
+const SECURITY_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+function deviceInfo(req) {
+  const ua = String(req.headers['user-agent'] || '').slice(0, 300);
+  const { browser, device } = parseUserAgent(ua);
+  const city = env.isProd ? (req.headers['cf-ipcity'] || req.headers['x-vercel-ip-city'] || '') : '';
+  const region = env.isProd ? (req.headers['x-vercel-ip-country-region'] || '') : '';
+  const country = env.isProd ? (req.headers['cf-ipcountry'] || req.headers['x-vercel-ip-country'] || '') : '';
+  const location = [city, region, country].map((v) => String(v).replace(/[<>\r\n]/g, '').slice(0, 50)).filter(Boolean).join(', ') || 'Location unavailable';
+  return { ip: String(clientIp(req) || '').slice(0, 64), browser, device, location, userAgent: ua, at: new Date() };
+}
+
+function loginOtpHash(challengeId, otp) {
+  return crypto.createHmac('sha256', env.jwtSecret).update(`login:${challengeId}:${otp}`).digest('hex');
+}
+
+function safeOtpMatch(challengeId, otp, stored) {
+  const actual = Buffer.from(loginOtpHash(challengeId, otp), 'hex');
+  const expected = Buffer.from(stored || '', 'hex');
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+const deviceLabel = (d) => `${d.browser} · ${d.device}`;
+
+async function recordLogin(user, req, method = 'password') {
+  const info = deviceInfo(req);
+  const sid = await startSession(user, info, method);
+  if (user.role === 'shopkeeper') {
+    // one device per shop: the old device is signed out
+    const old = user.activeSessionId;
+    if (old) {
+      const ended = await endSessionBySid(old, 'replaced', null, `New login from ${deviceLabel(info)}`);
+      if (ended) await logActivity({ action: 'session_replaced', target: user, shop: user.shop, session: ended, ip: ended.lastIp || ended.ip, device: `${ended.browser} · ${ended.device}`, note: `Signed out by a new login from ${deviceLabel(info)}` });
+    }
+    user.activeSessionId = sid;
+  }
+  user.lastLoginAt = new Date();
+  user.lastLoginDevice = info;
+  await user.save();
+  if (user.role === 'shopkeeper') disconnectUser(user._id);
+  await AuthEvent.create({ user: user._id, type: 'login', ip: info.ip });
+  await logActivity({ action: 'login', actor: user, target: user, shop: user.shop, ip: info.ip, device: deviceLabel(info), note: method === 'google' ? 'Google Sign-In' : method === 'otp' ? 'Password + Email Code' : 'Email + Password' });
+  const shop = user.shop ? await Shop.findById(user.shop) : null;
+  const redirect = user.role === 'superadmin' ? '/admin' : '/dashboard';
+  return { token: signToken(user, sid), user, role: user.role, redirect, shop: publicShop(shop) };
+}
 
 function otpPayload(email, otp, purpose) {
   return purpose === 'registration' ? `${email}:${otp}` : `${purpose}:${email}:${otp}`;
@@ -71,6 +122,8 @@ function remainingSeconds(until, now) {
 }
 
 router.post('/register', emailOtpIpLimiter, emailOtpLimiter, authIpLimiter, authLimiter, validate(S.register), asyncHandler(async (req, res) => {
+  // agreements first (does not use up the one-time captcha)
+  const accepted = await checkAccepted(req.body.agreements);
   await checkCaptcha(req.body);
   const { shopName, name, email, phone, password, city, address } = req.body;
   if (await User.exists({ email })) throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
@@ -96,7 +149,7 @@ router.post('/register', emailOtpIpLimiter, emailOtpLimiter, authIpLimiter, auth
     { email },
     {
       $set: {
-        name, shopName, phone, city, address, passwordHash: user.passwordHash, otpHash: hash,
+        name, shopName, phone, city, address, agreements: accepted, passwordHash: user.passwordHash, otpHash: hash,
         attempts: 0, lastSentAt: now, expiresAt: new Date(now.getTime() + OTP_TTL_MS),
         purgeAt: new Date(now.getTime() + PENDING_REGISTRATION_TTL_MS),
         sendWindowStartedAt: sameSendWindow ? pending.sendWindowStartedAt : now,
@@ -164,6 +217,8 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
     passwordHash: pending.passwordHash,
     emailVerifiedAt: new Date(),
   });
+  user.lastLoginAt = new Date();
+  user.lastLoginDevice = deviceInfo(req);
   const shop = new Shop({
     name: pending.shopName,
     slug: await uniqueSlug(pending.shopName),
@@ -173,6 +228,7 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
     address: pending.address,
   });
   user.shop = shop._id;
+  user.activeSessionId = await startSession(user, user.lastLoginDevice, 'register');
   await user.save();
   try {
     await shop.save();
@@ -180,14 +236,17 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
     await User.deleteOne({ _id: user._id });
     throw error;
   }
+  await recordAcceptance(user._id, pending.agreements || [], { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });
   await PendingRegistration.deleteOne({ _id: pending._id });
+  await logActivity({ action: 'register', actor: user, target: user, shop, ip: user.lastLoginDevice.ip, device: deviceLabel(user.lastLoginDevice), note: 'New shop registered (email)' });
   res.status(201).json({ token: signToken(user), user, shop: publicShop(shop) });
 }));
 
 router.post('/password/forgot', emailOtpIpLimiter, emailOtpLimiter, validate(S.registrationEmail), asyncHandler(async (req, res) => {
   const { email } = req.body;
-  const user = await User.findOne({ email, active: true }).select('_id');
-  if (!user) return res.json({ ok: true, resendAfter: OTP_RESEND_MS / 1000 });
+  const user = await User.findOne({ email }).select('_id active');
+  if (!user) throw new HttpError(404, 'No Account Found With This Email. Please Register First.', 'ACCOUNT_NOT_FOUND');
+  if (!user.active) throw new HttpError(403, 'This Account Is Disabled. Please Contact Support.', 'DISABLED');
 
   const now = new Date();
   const pending = await PasswordResetOtp.findOne({ email });
@@ -249,26 +308,167 @@ router.post('/password/reset', emailOtpIpLimiter, emailOtpLimiter, validate(S.pa
   const user = await User.findOne({ email, active: true }).select('+passwordHash');
   if (!user) throw new HttpError(400, 'Verification Code Is Invalid Or Expired. Request A New One.', 'OTP_INVALID');
   await user.setPassword(newPassword);
+  user.passwordSet = true;
   user.tokenVersion = (user.tokenVersion || 0) + 1;
+  user.activeSessionId = null;
   await user.save();
+  await endUserSessions(user._id, 'password_reset', null, { note: 'Password reset with email code' });
+  disconnectUser(user._id);
+  await logActivity({ action: 'password_reset', actor: user, target: user, shop: user.shop, ip: clientIp(req), note: 'All devices signed out' });
   res.json({ ok: true });
 }));
 
 router.post('/login', authIpLimiter, authLimiter, validate(S.login), asyncHandler(async (req, res) => {
   await checkCaptcha(req.body);
   const { email, password, role } = req.body;
-  const user = await User.findOne({ email }).select('+passwordHash');
-  // same bcrypt cost when the email does not exist, so response time does not reveal registered emails
-  if (!user) await bcrypt.compare(password, DUMMY_HASH);
-  if (!user || !(await user.checkPassword(password))) throw new HttpError(401, 'Wrong Email Or Password', 'BAD_LOGIN');
+  const user = await User.findOne({ email }).select('+passwordHash +activeSessionId');
+  if (!user) throw new HttpError(404, 'No Account Found With This Email. Please Register First.', 'ACCOUNT_NOT_FOUND');
+  if (user.passwordSet === false) throw new HttpError(400, 'This Account Uses Google Sign-In. Click "Sign In With Google" Or Set A Password Using Forgot Password.', 'GOOGLE_ACCOUNT');
+  if (!(await user.checkPassword(password))) {
+    const d = deviceInfo(req);
+    await logActivity({ action: 'login_failed', target: user, shop: user.shop, ip: d.ip, device: deviceLabel(d), note: 'Wrong password' });
+    throw new HttpError(401, 'Wrong Password. Try Again Or Use Forgot Password.', 'BAD_LOGIN');
+  }
   if (!user.active) throw new HttpError(403, 'Account Disabled', 'DISABLED');
   if (role && user.role !== role) throw new HttpError(403, 'Not Allowed Here', 'WRONG_ROLE');
+  const since = new Date(Date.now() - SECURITY_WINDOW_MS);
+  const [recentLogins, recentLogouts] = await Promise.all([
+    AuthEvent.countDocuments({ user: user._id, type: 'login', createdAt: { $gte: since } }),
+    AuthEvent.countDocuments({ user: user._id, type: 'logout', createdAt: { $gte: since } }),
+  ]);
+  if (user.role === 'shopkeeper' && (recentLogins >= 4 || recentLogouts >= 5)) {
+    await LoginChallenge.deleteMany({ user: user._id });
+    const challengeId = crypto.randomBytes(24).toString('hex');
+    const otp = crypto.randomInt(0, 1000000).toString().padStart(6, '0');
+    const challenge = await LoginChallenge.create({ user: user._id, otpHash: loginOtpHash(challengeId, otp), expiresAt: new Date(Date.now() + LOGIN_OTP_TTL_MS) });
+    try {
+      await sendLoginSecurityOtp(user.email, otp);
+    } catch (error) {
+      await LoginChallenge.deleteOne({ _id: challenge._id });
+      throw error;
+    }
+    await logActivity({ action: 'login_otp_sent', target: user, shop: user.shop, ip: clientIp(req), note: 'Many logins in 24 hours: email code asked' });
+    return res.json({ otpRequired: true, challengeId, emailHint: user.email.replace(/^(.).+(@.*)$/, '$1••••$2'), expiresIn: 600 });
+  }
+  res.json(await recordLogin(user, req));
+}));
+
+router.post('/login/verify', authIpLimiter, authLimiter, validate(S.z.object({ challengeId: S.z.string().regex(/^[a-f0-9]{48}$/), otp: S.z.string().regex(/^\d{6}$/) })), asyncHandler(async (req, res) => {
+  const { challengeId, otp } = req.body;
+  const challenge = await LoginChallenge.findById(challengeId).select('+otpHash');
+  if (!challenge || challenge.consumedAt || challenge.expiresAt <= new Date()) throw new HttpError(400, 'Login Code Is Invalid Or Expired. Sign In Again.', 'LOGIN_OTP_INVALID');
+  if (challenge.attempts >= OTP_MAX_ATTEMPTS) throw new HttpError(429, 'Too Many Incorrect Codes. Sign In Again.', 'LOGIN_OTP_ATTEMPTS');
+  if (!safeOtpMatch(challengeId, otp, challenge.otpHash)) {
+    await LoginChallenge.updateOne({ _id: challenge._id, attempts: { $lt: OTP_MAX_ATTEMPTS } }, { $inc: { attempts: 1 } });
+    throw new HttpError(400, 'Verification Code Is Incorrect.', 'LOGIN_OTP_INVALID');
+  }
+  const consumed = await LoginChallenge.findOneAndDelete({ _id: challenge._id, otpHash: challenge.otpHash, expiresAt: { $gt: new Date() }, attempts: { $lt: OTP_MAX_ATTEMPTS } });
+  if (!consumed) throw new HttpError(400, 'Login Code Is Invalid Or Expired. Sign In Again.', 'LOGIN_OTP_INVALID');
+  const user = await User.findById(challenge.user).select('+activeSessionId');
+  if (!user || !user.active) throw new HttpError(403, 'Account Disabled', 'DISABLED');
+  res.json(await recordLogin(user, req, 'otp'));
+}));
+
+// ---------------- Agreements (shown on the Register page) ----------------
+router.get('/agreements', asyncHandler(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ agreements: (await activeAgreements()).map(publicView) });
+}));
+
+// New version published by Super Admin -> logged-in shops must accept again
+router.get('/agreements/pending', requireAuth, asyncHandler(async (req, res) => {
+  if (req.user.role !== 'shopkeeper') return res.json({ agreements: [] });
+  res.json({ agreements: (await pendingFor(req.user._id)).map(publicView) });
+}));
+
+router.post('/agreements/accept', requireAuth, validate(S.agreementAccept), asyncHandler(async (req, res) => {
+  const pending = await pendingFor(req.user._id);
+  const list = req.body.agreements;
+  const missing = pending.filter((a) => !list.some((x) => String(x.id) === String(a._id) && Number(x.version) === a.version));
+  if (missing.length) throw new HttpError(400, `Please Accept The ${missing.map((m) => m.title).join(', ')} To Continue`, 'AGREEMENT_REQUIRED');
+  const meta = deviceInfo(req);
+  await recordAcceptance(req.user._id, pending.map((a) => ({ id: a._id, version: a.version })), { ip: meta.ip, userAgent: meta.userAgent });
+  res.json({ ok: true });
+}));
+
+// ---------------- Continue with Google ----------------
+router.get('/google/config', (_req, res) => {
+  res.json({ enabled: !!env.googleClientId, clientId: env.googleClientId || null });
+});
+
+async function findGoogleUser(g) {
+  return (await User.findOne({ googleId: g.googleId }).select('+activeSessionId'))
+    || User.findOne({ email: g.email }).select('+activeSessionId');
+}
+
+async function googleLogin(user, g, req) {
+  if (!user.active) throw new HttpError(403, 'Account Disabled', 'DISABLED');
+  if (!user.googleId) user.googleId = g.googleId; // email is verified by Google -> link the account
+  if (!user.emailVerifiedAt) user.emailVerifiedAt = new Date();
+  return recordLogin(user, req, 'google');
+}
+
+// Login page button. Not registered yet -> 404 GOOGLE_NOT_REGISTERED (the page sends the user to Register).
+router.post('/google', authIpLimiter, validate(S.googleLogin), asyncHandler(async (req, res) => {
+  const g = await verifyGoogleCredential(req.body.credential);
+  const user = await findGoogleUser(g);
+  if (!user) {
+    return res.status(404).json({ error: 'No Shop Registered With This Google Account. Please Register First.', code: 'GOOGLE_NOT_REGISTERED', email: g.email, name: g.name });
+  }
+  res.json(await googleLogin(user, g, req));
+}));
+
+// Register page button: one click sign-up. Shop details (name, mobile, city, address) are edited later in Settings.
+router.post('/google/register', authIpLimiter, validate(S.googleRegister), asyncHandler(async (req, res) => {
+  const accepted = await checkAccepted(req.body.agreements);
+  const g = await verifyGoogleCredential(req.body.credential);
+  const existing = await findGoogleUser(g);
+  if (existing) return res.json({ ...(await googleLogin(existing, g, req)), existing: true });
+
+  const user = new User({
+    name: g.name.length >= 2 ? g.name : 'Shop Owner',
+    email: g.email,
+    role: 'shopkeeper',
+    authProvider: 'google',
+    googleId: g.googleId,
+    passwordSet: false,
+    emailVerifiedAt: new Date(),
+  });
+  await user.setPassword(crypto.randomBytes(32).toString('hex')); // unusable random password until they set one
   user.lastLoginAt = new Date();
-  await user.save();
-  const shop = user.shop ? await Shop.findById(user.shop) : null;
-  // one login form for everyone: the client opens the right dashboard from "role"
-  const redirect = user.role === 'superadmin' ? '/admin' : '/dashboard';
-  res.json({ token: signToken(user), user, role: user.role, redirect, shop: publicShop(shop) });
+  user.lastLoginDevice = deviceInfo(req);
+  const shopName = (req.body.shopName || `${user.name.split(' ')[0]}'s Print Shop`).slice(0, 100);
+  const shop = new Shop({ name: shopName, slug: await uniqueSlug(shopName), owner: user._id });
+  user.shop = shop._id;
+  user.activeSessionId = await startSession(user, user.lastLoginDevice, 'google');
+  try {
+    await user.save();
+  } catch (error) {
+    if (error?.code === 11000) throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
+    throw error;
+  }
+  try {
+    await shop.save();
+  } catch (error) {
+    await User.deleteOne({ _id: user._id });
+    throw error;
+  }
+  await recordAcceptance(user._id, accepted, { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });
+  await AuthEvent.create({ user: user._id, type: 'login', ip: user.lastLoginDevice.ip });
+  await logActivity({ action: 'register', actor: user, target: user, shop, ip: user.lastLoginDevice.ip, device: deviceLabel(user.lastLoginDevice), note: 'New shop registered (Google)' });
+  res.status(201).json({ token: signToken(user), user, role: user.role, redirect: '/dashboard/settings', shop: publicShop(shop), isNew: true });
+}));
+
+router.post('/logout', requireAuth, asyncHandler(async (req, res) => {
+  const ip = String(clientIp(req) || '').slice(0, 64);
+  const ended = await endSessionBySid(req.authSessionId, 'logout', req.user._id);
+  if (req.user.role === 'shopkeeper') {
+    await AuthEvent.create({ user: req.user._id, type: 'logout', ip });
+    await User.updateOne({ _id: req.user._id, activeSessionId: req.authSessionId }, { $set: { activeSessionId: null } });
+    disconnectUser(req.user._id);
+  }
+  await logActivity({ action: 'logout', actor: req.user, target: req.user, shop: req.user.shop, session: ended, ip, device: ended ? `${ended.browser} · ${ended.device}` : '' });
+  res.json({ ok: true });
 }));
 
 router.get('/me', requireAuth, asyncHandler(async (req, res) => {
@@ -277,13 +477,24 @@ router.get('/me', requireAuth, asyncHandler(async (req, res) => {
 }));
 
 router.post('/change-password', authLimiter, requireAuth, validate(S.changePassword), asyncHandler(async (req, res) => {
-  const user = await User.findById(req.user._id).select('+passwordHash');
-  if (!(await user.checkPassword(req.body.currentPassword))) throw new HttpError(400, 'Current Password Is Wrong', 'BAD_PASSWORD');
-  if (req.body.currentPassword === req.body.newPassword) throw new HttpError(400, 'New Password Must Be Different', 'SAME_PASSWORD');
+  const user = await User.findById(req.user._id).select('+passwordHash +activeSessionId');
+  // Google sign-ups have no password yet: they can set one without the current password
+  const firstPassword = user.passwordSet === false;
+  if (!firstPassword) {
+    if (!req.body.currentPassword) throw new HttpError(400, 'Enter Your Current Password', 'BAD_PASSWORD');
+    if (!(await user.checkPassword(req.body.currentPassword))) throw new HttpError(400, 'Current Password Is Wrong', 'BAD_PASSWORD');
+    if (req.body.currentPassword === req.body.newPassword) throw new HttpError(400, 'New Password Must Be Different', 'SAME_PASSWORD');
+  }
   await user.setPassword(req.body.newPassword);
+  user.passwordSet = true;
   user.tokenVersion = (user.tokenVersion || 0) + 1; // logs out every other device / stolen token
+  let sid = req.authSessionId;
+  if (!sid) sid = await startSession(user, deviceInfo(req), 'password_change'); // old token without a session id
+  if (user.role === 'shopkeeper') user.activeSessionId = sid;
   await user.save();
-  res.json({ ok: true, token: signToken(user) }); // this device stays logged in
+  const others = await endUserSessions(user._id, 'password_changed', user._id, { exceptSid: sid, note: 'Password changed' });
+  await logActivity({ action: 'password_changed', actor: user, target: user, shop: user.shop, ip: clientIp(req), note: others ? `${others} other device(s) signed out` : 'No other devices' });
+  res.json({ ok: true, token: signToken(user, sid) }); // this device stays logged in
 }));
 
 module.exports = router;

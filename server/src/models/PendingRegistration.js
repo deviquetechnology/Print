@@ -8,6 +8,8 @@ const pendingRegistrationSchema = new mongoose.Schema(
     phone: { type: String, default: '' },
     city: { type: String, default: '' },
     address: { type: String, default: '' },
+    // agreements ticked on the register form: [{ id, version }]
+    agreements: [{ _id: false, id: { type: mongoose.Schema.Types.ObjectId, ref: 'Agreement' }, version: Number }],
     passwordHash: { type: String, required: true, select: false },
     otpHash: { type: String, required: true, select: false },
     attempts: { type: Number, default: 0 },

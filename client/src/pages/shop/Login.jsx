@@ -5,6 +5,8 @@ import { Eye, EyeOff } from 'lucide-react';
 import AuthShell from './AuthShell';
 import Captcha from '../../components/Captcha';
 import OtpInput from '../../components/OtpInput';
+import PasswordInput from '../../components/PasswordInput';
+import GoogleButton, { OrDivider } from '../../components/GoogleButton';
 import { api, tokens } from '../../lib/api';
 import { useShopAuth } from '../../lib/auth';
 
@@ -21,7 +23,12 @@ export default function Login() {
   const [cap, setCap] = useState({});
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [loginError, setLoginError] = useState(null); // { message, register }
   const [flow, setFlow] = useState('login');
+  const [loginChallenge, setLoginChallenge] = useState('');
+  const [loginOtp, setLoginOtp] = useState('');
+  const [verifyingLogin, setVerifyingLogin] = useState(false);
   const [resetOtp, setResetOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -40,30 +47,60 @@ export default function Login() {
   if (user) return <Navigate to="/dashboard" replace />;
   if (tokens.get('admin') && !loc.state?.loggedOut) return <Navigate to="/admin" replace />;
 
+  const completeLogin = (d) => {
+    if (d.user.role === 'superadmin') {
+      tokens.clear('shop'); tokens.set('admin', d.token);
+      toast.success('Welcome, Super Admin'); nav('/admin', { replace: true });
+    } else {
+      tokens.clear('admin'); signIn(d);
+      toast.success(`Welcome, ${d.shop?.name || d.user.name}`);
+      nav(loc.state?.from?.startsWith('/dashboard') ? loc.state.from : '/dashboard', { replace: true });
+    }
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     if (cap.captchaId && (cap.captchaText || '').length < 5) return toast.error('Please Type The 5 Captcha Letters');
     setBusy(true);
     try {
+      setLoginError(null);
       const d = await api('/auth/login', { method: 'POST', body: { ...f, ...cap } });
-      if (d.user.role === 'superadmin') {
-        tokens.clear('shop');
-        tokens.set('admin', d.token);
-        toast.success('Welcome, Super Admin');
-        nav('/admin', { replace: true });
-      } else {
-        tokens.clear('admin');
-        signIn(d);
-        toast.success(`Welcome, ${d.shop?.name || d.user.name}`);
-        nav(loc.state?.from?.startsWith('/dashboard') ? loc.state.from : '/dashboard', { replace: true });
-      }
+      if (d.otpRequired) {
+        setLoginChallenge(d.challengeId); setLoginOtp(''); setFlow('login-otp');
+        toast.success(`Verification code sent to ${d.emailHint}`);
+      } else completeLogin(d);
     } catch (err) {
-      toast.error(err.message);
+      setLoginError({ message: err.message, register: err.code === 'ACCOUNT_NOT_FOUND' });
       capRef.current?.reload(); // every captcha works once
     } finally {
       setBusy(false);
     }
     return null;
+  };
+
+  const googleLogin = async (credential) => {
+    setGoogleBusy(true);
+    try {
+      completeLogin(await api('/auth/google', { method: 'POST', body: { credential } }));
+    } catch (err) {
+      if (err.code === 'GOOGLE_NOT_REGISTERED') {
+        toast('No Shop With This Google Account Yet. Accept The Agreement To Create One.', { icon: '👋' });
+        nav('/register', { state: { googleCredential: credential } });
+      } else toast.error(err.message);
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const verifyLogin = async (e) => {
+    e.preventDefault();
+    if (loginOtp.length !== 6 || !loginChallenge) return;
+    setVerifyingLogin(true);
+    try {
+      const d = await api('/auth/login/verify', { method: 'POST', body: { challengeId: loginChallenge, otp: loginOtp } });
+      completeLogin(d);
+    } catch (err) { toast.error(err.message); }
+    finally { setVerifyingLogin(false); }
   };
 
   const requestPasswordReset = async (e) => {
@@ -75,7 +112,7 @@ export default function Login() {
       setFlow('reset');
       setResetOtp('');
       setResendSeconds(d.resendAfter || 60);
-      toast.success('If An Account Exists, A Reset Code Will Be Sent To That Email');
+      toast.success(`Reset Code Sent To ${f.email}`);
     } catch (err) {
       setResetError(err.message);
       toast.error(err.message);
@@ -91,7 +128,7 @@ export default function Login() {
       const d = await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } });
       setResendSeconds(d.resendAfter || 60);
       setResetOtp('');
-      toast.success('If An Account Exists, A New Reset Code Has Been Requested');
+      toast.success('A New Reset Code Has Been Sent');
     } catch (err) {
       setResetError(err.message);
       toast.error(err.message);
@@ -141,8 +178,8 @@ export default function Login() {
 
   return (
     <AuthShell
-      title={flow === 'login' ? 'Login' : flow === 'forgot' ? 'Forgot Password' : 'Reset Password'}
-      subtitle={flow === 'login' ? 'Welcome Back! Login To See Your Print Jobs.' : 'Securely Recover Access To Your Account.'}
+      title={flow === 'login' ? 'Login' : flow === 'login-otp' ? 'Verify Sign-In' : flow === 'forgot' ? 'Forgot Password' : 'Reset Password'}
+      subtitle={flow === 'login-otp' ? 'Enter the 6-digit code sent to your registered email.' : flow === 'login' ? 'Welcome Back! Login To See Your Print Jobs.' : 'Securely Recover Access To Your Account.'}
       showPrintAnimation={flow === 'login'}
     >
       {flow === 'forgot' && (
@@ -151,7 +188,7 @@ export default function Login() {
             <label className="label">Account Email</label>
             <input type="email" required autoComplete="email" className="input" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} disabled={sendingReset} />
           </div>
-          {resetError && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{resetError}</p>}
+          {resetError && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{resetError}{/Register/.test(resetError) && <Link to="/register" className="ml-1 font-semibold underline">Register Now</Link>}</p>}
           <button className="btn-primary btn-lg w-full" disabled={sendingReset}>
             {sendingReset ? 'Sending Code…' : 'Send Reset Code'}
           </button>
@@ -162,7 +199,7 @@ export default function Login() {
       )}
       {flow === 'reset' && (
         <form onSubmit={submitPasswordReset} className="space-y-4">
-          <p className="text-sm text-ink-soft">If An Account Exists For <span className="font-semibold">{f.email}</span>, Enter The Code Sent To That Email.</p>
+          <p className="text-sm text-ink-soft">Enter The 6 Digit Code Sent To <span className="font-semibold">{f.email}</span>.</p>
           <div>
             <label className="label">6 Digit Reset Code</label>
             <OtpInput value={resetOtp} onChange={(value) => { setResetOtp(value); setResetError(''); }} disabled={resetBusy} />
@@ -170,12 +207,12 @@ export default function Login() {
           </div>
           <div>
             <label className="label">New Password</label>
-            <input type="password" required minLength={8} maxLength={72} autoComplete="new-password" className="input" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} disabled={resetBusy} />
+            <PasswordInput required minLength={8} maxLength={72} autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} disabled={resetBusy} />
             <p className="mt-1 text-xs text-ink-mute">At least 8 characters, including a letter and a number.</p>
           </div>
           <div>
             <label className="label">Confirm New Password</label>
-            <input type="password" required minLength={8} maxLength={72} autoComplete="new-password" className="input" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} disabled={resetBusy} />
+            <PasswordInput required minLength={8} maxLength={72} autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} disabled={resetBusy} />
           </div>
           {resetError && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{resetError}</p>}
           <button className="btn-primary btn-lg w-full" disabled={resetBusy || resetOtp.length !== 6}>
@@ -189,7 +226,18 @@ export default function Login() {
           </button>
         </form>
       )}
+      {flow === 'login-otp' && (
+        <form onSubmit={verifyLogin} className="space-y-4">
+          <p className="text-sm text-ink-soft">For account security, enter the sign-in code sent to your email. It expires in 10 minutes.</p>
+          <div><label className="label">6 Digit Sign-In Code</label><OtpInput value={loginOtp} onChange={setLoginOtp} disabled={verifyingLogin} /></div>
+          <button className="btn-primary btn-lg w-full" disabled={verifyingLogin || loginOtp.length !== 6}>{verifyingLogin ? 'Verifying…' : 'Verify & Sign In'}</button>
+          <button type="button" className="w-full text-sm font-semibold text-brand-700" onClick={() => { setFlow('login'); setLoginOtp(''); setLoginChallenge(''); }}>Back To Login</button>
+        </form>
+      )}
       {flow === 'login' && (
+      <>
+      <GoogleButton text="signin_with" onCredential={googleLogin} disabled={googleBusy || busy} />
+      <OrDivider label="Or Login With Email" />
       <form onSubmit={submit} className="space-y-4">
         <div><label className="label">Email</label><input type="email" required className="input" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} autoComplete="email" /></div>
         <div>
@@ -205,8 +253,15 @@ export default function Login() {
           </button>
         </div>
         <Captcha ref={capRef} onChange={setCap} />
-        <button className="btn-primary btn-lg w-full" disabled={busy}>{busy ? 'Logging In…' : 'Login'}</button>
+        {loginError && (
+          <div role="alert" className="rounded-xl bg-red-50 px-3 py-2.5 text-sm text-red-700">
+            {loginError.message}
+            {loginError.register && <Link to="/register" className="ml-1 font-semibold underline">Register Now</Link>}
+          </div>
+        )}
+        <button className="btn-primary btn-lg w-full" disabled={busy || googleBusy}>{busy ? 'Logging In…' : 'Login'}</button>
       </form>
+      </>
       )}
       <p className="mt-6 text-center text-sm text-ink-soft">New Shop? <Link to="/register" className="font-semibold text-brand-700">Register Free</Link></p>
     </AuthShell>

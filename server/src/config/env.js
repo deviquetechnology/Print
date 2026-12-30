@@ -28,6 +28,10 @@ const env = {
   isTest: process.env.NODE_ENV === 'test',
   // Image captcha on login / register. CAPTCHA=off disables it (tests turn it off automatically)
   captcha: process.env.CAPTCHA ? process.env.CAPTCHA !== 'off' : process.env.NODE_ENV !== 'test',
+  // "Continue with Google" on Login / Register. Empty = Google button hidden.
+  // Create an OAuth Client ID (type: Web application) in Google Cloud Console and add your site URL
+  // under "Authorized JavaScript origins".
+  googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
   port: num(process.env.PORT, 5000),
   // Render = Cloudflare -> Render LB -> app. Rate limits use CF-Connecting-IP first (see middleware/rateLimit.js).
   trustProxy: num(process.env.TRUST_PROXY, 3),
@@ -37,6 +41,7 @@ const env = {
   jwtSecret: process.env.JWT_SECRET,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   brevo: {
+    apiKey: process.env.BREVO_API_KEY || '',
     smtpHost: process.env.BREVO_SMTP_HOST || 'smtp-relay.brevo.com',
     smtpPort: num(process.env.BREVO_SMTP_PORT, 587),
     smtpUser: process.env.BREVO_SMTP_USER || '',
@@ -57,7 +62,8 @@ const env = {
     keySecret: process.env.RAZORPAY_KEY_SECRET,
     webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET,
   },
-  cleanupCron: process.env.CLEANUP_CRON || '*/5 * * * *',
+  // every minute: files must really be gone ~15 minutes after upload
+  cleanupCron: process.env.CLEANUP_CRON || '* * * * *',
   // Shared state for running 2+ API instances (rate limits, captcha, sockets, cron lock). Optional.
   redisUrl: process.env.REDIS_URL || '',
   // Web Push (notifications even when the tab is closed / phone locked). npm run vapid -> keys
@@ -72,6 +78,8 @@ const env = {
   maxEventLoopLagMs: num(process.env.MAX_EVENT_LOOP_LAG_MS, 300),
   // Timeout for every call to ImageKit / Razorpay (ms)
   externalTimeoutMs: num(process.env.EXTERNAL_TIMEOUT_MS, 60000),
+  // Uploaded files (customer QR upload + shop walk-in upload) auto delete after this many minutes
+  fileRetentionMinutes: num(process.env.FILE_RETENTION_MINUTES, 15),
   jobRecordRetentionDays: num(process.env.JOB_RECORD_RETENTION_DAYS, 7),
 };
 

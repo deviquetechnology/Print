@@ -1,8 +1,9 @@
 const cron = require('node-cron');
 const { env } = require('../config/env');
-const { Job, Payment } = require('../models');
+const { Job, Payment, SupportThread } = require('../models');
 const storage = require('./storage');
 const { getRedis, redisReady } = require('../config/redis');
+const { removeThreadFiles } = require('./support');
 
 async function deleteJobFiles(job) {
   let ok = true;
@@ -45,6 +46,19 @@ async function cleanupExpiredJobs({ batch = 200 } = {}) {
   return { checked: jobs.length, cleaned };
 }
 
+async function cleanupExpiredSupport({ batch = 100 } = {}) {
+  const now = new Date();
+  const threads = await SupportThread.find({ purgeAt: { $lte: now } }).limit(batch);
+  let removed = 0;
+  for (const thread of threads) {
+    const ok = await removeThreadFiles(thread);
+    if (!ok) continue;
+    const result = await SupportThread.deleteOne({ _id: thread._id, purgeAt: { $lte: now } });
+    if (result.deletedCount) removed += 1;
+  }
+  return { checked: threads.length, removed };
+}
+
 // With 2+ instances only ONE runs each cleanup (Redis lock). No Redis = single instance, always run.
 async function runLocked(fn) {
   if (!redisReady()) return fn();
@@ -57,15 +71,19 @@ let task = null;
 function startCleanupCron() {
   if (task) return task;
   task = cron.schedule(env.cleanupCron, () => {
-    runLocked(() => cleanupExpiredJobs())
-      .then((r) => r.checked && console.log(`[cleanup] expired jobs cleaned: ${r.cleaned}/${r.checked}`))
+    runLocked(async () => ({ jobs: await cleanupExpiredJobs(), support: await cleanupExpiredSupport() }))
+      .then((r) => {
+        if (r.jobs?.checked) console.log(`[cleanup] expired jobs cleaned: ${r.jobs.cleaned}/${r.jobs.checked}`);
+        if (r.support?.removed) console.log(`[cleanup] expired support threads removed: ${r.support.removed}`);
+      })
       .catch((e) => console.error('[cleanup] failed', e));
   });
   // run once at boot too
-  runLocked(() => cleanupExpiredJobs()).catch((e) => console.error('[cleanup] boot run failed', e.message));
+  runLocked(async () => ({ jobs: await cleanupExpiredJobs(), support: await cleanupExpiredSupport() }))
+    .catch((e) => console.error('[cleanup] boot run failed', e.message));
   return task;
 }
 
 function stopCleanupCron() { if (task) task.stop(); task = null; }
 
-module.exports = { stopCleanupCron, cleanupExpiredJobs, deleteJobFiles, startCleanupCron };
+module.exports = { stopCleanupCron, cleanupExpiredJobs, cleanupExpiredSupport, deleteJobFiles, startCleanupCron };

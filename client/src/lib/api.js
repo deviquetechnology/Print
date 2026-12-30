@@ -19,17 +19,28 @@ export class ApiError extends Error {
 }
 
 export const REQUEST_TIMEOUT_MS = 95000; // Render FREE cold start can take ~60s
-const SLOW_MS = 4000;
+const SLOW_MS = 6000;
 const WAKE_TOAST = 'server-wake';
+// Render free sleeps after ~15 min without traffic. While we got an answer recently the server is
+// awake, so a slow request is just a big file / slow internet: never show the "connecting" notice then.
+const AWAKE_FOR_MS = 12 * 60 * 1000;
+let lastOkAt = 0;
 let slowCount = 0;
+export const serverAwake = () => Date.now() - lastOkAt < AWAKE_FOR_MS;
+const markOk = () => { lastOkAt = Date.now(); };
 
-/** Shows "Server Is Starting" while any request is slow (Render free instance waking up). */
-export function slowNotice() {
+/**
+ * Small "Connecting…" notice, only when the server was idle (likely waking up) AND the request is slow.
+ * Pass force=true to show it even if the server looks awake (not used by default).
+ */
+export function slowNotice(force = false) {
+  if (!force && serverAwake()) return () => {};
   let shown = false;
   const t = setTimeout(() => {
+    if (!force && serverAwake()) return; // another request already reached the server
     shown = true;
     slowCount += 1;
-    toast.loading('Server Is Starting, Please Wait… (Up To 1 Minute)', { id: WAKE_TOAST });
+    toast.loading('Connecting… Please Wait A Moment', { id: WAKE_TOAST });
   }, SLOW_MS);
   return () => {
     clearTimeout(t);
@@ -38,6 +49,16 @@ export function slowNotice() {
       if (slowCount <= 0) { slowCount = 0; toast.dismiss(WAKE_TOAST); }
     }
   };
+}
+
+// Keep the server awake while a shop / admin dashboard is open in a visible tab (no cold starts mid-work)
+if (typeof window !== 'undefined') {
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!localStorage.getItem(KEYS.shop) && !localStorage.getItem(KEYS.admin)) return;
+    if (Date.now() - lastOkAt < 8 * 60 * 1000) return;
+    fetch(`${API_BASE}/health`, { cache: 'no-store' }).then((r) => { if (r.ok) markOk(); }).catch(() => {});
+  }, 4 * 60 * 1000);
 }
 
 export const newIdempotencyKey = () => {
@@ -86,7 +107,7 @@ async function apiOnce(path, { body, form, auth = null, raw = false, signal } = 
     const onAbort = () => ctrl.abort();
     signal?.addEventListener('abort', onAbort);
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
-    const done = slowNotice();
+    const done = form ? () => {} : slowNotice(); // uploads show their own progress bar
     let netErr = null;
     try {
       // eslint-disable-next-line no-await-in-loop
@@ -94,7 +115,7 @@ async function apiOnce(path, { body, form, auth = null, raw = false, signal } = 
     } catch (e) {
       if (signal?.aborted) throw e;
       netErr = e.name === 'AbortError'
-        ? new ApiError('Server Is Taking Too Long. Please Try Again.', 0, 'TIMEOUT')
+        ? new ApiError('Request Timed Out. Please Try Again.', 0, 'TIMEOUT')
         : new ApiError('Network Error. Please Check Your Internet.', 0, 'NETWORK');
     } finally {
       clearTimeout(timer);
@@ -102,6 +123,7 @@ async function apiOnce(path, { body, form, auth = null, raw = false, signal } = 
       done();
     }
     const status = netErr ? 0 : res.status;
+    if (!netErr && status < 500) markOk();
     if (!RETRYABLE.has(status) || i === attempts - 1) {
       if (netErr) throw netErr;
       break;
@@ -116,7 +138,7 @@ async function apiOnce(path, { body, form, auth = null, raw = false, signal } = 
   if (raw && res.ok) return res;
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('application/json') ? await res.json().catch(() => null) : null;
-  if (!res.ok) throw new ApiError(data?.error || (res.status >= 502 ? 'Server Is Starting. Please Try Again In A Moment.' : `Request Failed (${res.status})`), res.status, data?.code);
+  if (!res.ok) throw new ApiError(data?.error || (res.status >= 502 ? 'Connection Problem. Please Try Again In A Moment.' : `Request Failed (${res.status})`), res.status, data?.code);
   return data;
 }
 

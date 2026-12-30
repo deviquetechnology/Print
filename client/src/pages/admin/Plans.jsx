@@ -6,6 +6,7 @@ import { inr } from '../../lib/format';
 import Modal from '../../components/Modal';
 import StatusBadge from '../../components/StatusBadge';
 import { PageHead, Toggle } from './ui';
+import { confirmDialog } from '../../lib/dialog';
 
 const EMPTY = { name: '', priceInr: 299, durationDays: 30, trialDays: 0, features: '', active: true, sortOrder: 0 };
 
@@ -28,7 +29,7 @@ export default function Plans() {
   };
   const quickToggle = async (p) => { await api(`/admin/plans/${p._id}`, { method: 'PUT', auth: 'admin', body: { active: !p.active } }); load(); };
   const del = async (p) => {
-    if (!window.confirm(`Delete ${p.name}? (If Used, It Will Be Disabled Instead.)`)) return;
+    if (!(await confirmDialog({ title: `Delete ${p.name}?`, message: 'If Any Shop Has Used This Plan, It Will Be Disabled Instead Of Deleted.', tone: 'danger', confirmText: 'Delete Plan' }))) return;
     const r = await api(`/admin/plans/${p._id}`, { method: 'DELETE', auth: 'admin' });
     toast.success(r.disabled ? 'Plan In Use – Disabled Instead' : 'Plan Deleted');
     load();

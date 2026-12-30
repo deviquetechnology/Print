@@ -14,6 +14,5 @@ export const VIDEOS = {
     { id: '', title: 'Register Your Shop & Print Your QR Poster', length: '2 min' },
     { id: '', title: 'Dashboard: Preview, Print & Mark Done', length: '2 min' },
     { id: '', title: 'Set Your Rate Card & Payment Options', length: '2 min' },
-    { id: '', title: 'Install The Windows Desktop App', length: '2 min' },
   ],
 };

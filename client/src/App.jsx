@@ -12,6 +12,8 @@ const Dashboard = lazy(() => import('./pages/shop/Dashboard'));
 const QrPage = lazy(() => import('./pages/shop/QrPage'));
 const Billing = lazy(() => import('./pages/shop/Billing'));
 const ShopSettings = lazy(() => import('./pages/shop/Settings'));
+const ShopSupport = lazy(() => import('./pages/shop/Support'));
+const ManualUpload = lazy(() => import('./pages/shop/ManualUpload'));
 const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
 const AdminStats = lazy(() => import('./pages/admin/Stats'));
 const AdminShops = lazy(() => import('./pages/admin/Shops'));
@@ -22,6 +24,9 @@ const AdminCodes = lazy(() => import('./pages/admin/Codes'));
 const AdminPayments = lazy(() => import('./pages/admin/Payments'));
 const AdminSettings = lazy(() => import('./pages/admin/Settings'));
 const AdminPassword = lazy(() => import('./pages/admin/Password'));
+const AdminSupport = lazy(() => import('./pages/admin/Support'));
+const AdminAgreements = lazy(() => import('./pages/admin/Agreements'));
+const AdminSessions = lazy(() => import('./pages/admin/Sessions'));
 
 // Start downloading the current page's chunk right away (in parallel with React starting up)
 // instead of only after the first render asks for it.
@@ -45,6 +50,8 @@ export default function App() {
           <Route path="qr" element={<QrPage />} />
           <Route path="billing" element={<Billing />} />
           <Route path="settings" element={<ShopSettings />} />
+          <Route path="support" element={<ShopSupport />} />
+          <Route path="manual-upload" element={<ManualUpload />} />
         </Route>
         <Route path="/admin/login" element={<Navigate to="/login" replace />} />
         <Route path="/admin" element={<AdminLayout />}>
@@ -57,6 +64,9 @@ export default function App() {
           <Route path="payments" element={<AdminPayments />} />
           <Route path="settings" element={<AdminSettings />} />
           <Route path="password" element={<AdminPassword />} />
+          <Route path="support" element={<AdminSupport />} />
+          <Route path="agreements" element={<AdminAgreements />} />
+          <Route path="sessions" element={<AdminSessions />} />
         </Route>
         <Route path="/renew" element={<Navigate to="/dashboard/billing" replace />} />
         <Route path="*" element={<NotFound />} />

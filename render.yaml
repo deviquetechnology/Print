@@ -2,10 +2,9 @@
 services:
   - type: web
     name: devique-print-api
-    runtime: node
+    runtime: docker
     rootDir: server
-    buildCommand: npm ci
-    startCommand: npm start
+    dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health/ready
     envVars:
       - key: NODE_ENV
@@ -17,6 +16,8 @@ services:
       - key: CORS_ORIGINS
         sync: false
       - key: PUBLIC_WEB_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
         sync: false
       - key: STORAGE_DRIVER
         value: imagekit

@@ -40,8 +40,7 @@ async function pageNetworkFirst(event) {
     if (res.ok && res.type === 'basic') event.waitUntil(cache.put('/', res.clone()));
     return res;
   } catch (e) {
-    // The Windows desktop app shows its own offline screen when a page fails to load: let it.
-    const cached = /Electron/i.test(self.navigator.userAgent) ? null : await cache.match('/');
+    const cached = await cache.match('/');
     if (cached) return cached;
     throw e;
   }

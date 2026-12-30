@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Download, Eye, Printer, RotateCcw, RotateCw, X }
 import { buildIdCardLayoutPdf, prepareIdCardPhotos } from '../lib/idcard';
 import { fetchJobFile } from '../lib/print';
 import Spinner from './Spinner';
+import { askDialog } from '../lib/dialog';
 
 function createLayout(photos, perPage) {
   const columns = perPage === 1 ? 1 : 2;
@@ -76,9 +77,13 @@ export default function IdCardLayoutEditor({ job, files, onClose, onPrint }) {
         // eslint-disable-next-line no-await-in-loop
         sources.push({ file, blob: await fetchJobFile(job._id, file._id) });
       }
-      const result = await prepareIdCardPhotos(sources, (retry) => Promise.resolve(window.prompt(
-        retry ? 'Wrong PDF password. Try again:' : 'Enter the PDF password:',
-      )));
+      const result = await prepareIdCardPhotos(sources, (retry) => askDialog({
+        title: retry ? 'Wrong PDF Password' : 'PDF Is Password Protected',
+        message: retry ? 'That Password Did Not Work. Please Try Again.' : 'Enter The Password To Open This PDF.',
+        tone: retry ? 'warning' : 'security',
+        input: { type: 'password', label: 'PDF Password', placeholder: 'Password', required: true, hint: 'e-Aadhaar: First 4 Letters Of The Name In Capitals + Birth Year (e.g. RAHU1998).' },
+        confirmText: 'Unlock',
+      }).then((r) => (r ? r.value : null)));
       if (!active) return;
       setPhotos(result);
       setPlacements(createLayout(result, 2));

@@ -38,6 +38,7 @@ const fileSchema = new mongoose.Schema(
 const jobSchema = new mongoose.Schema(
   {
     shop: { type: mongoose.Schema.Types.ObjectId, ref: 'Shop', required: true, index: true },
+    origin: { type: String, enum: ['customer', 'shop'], default: 'customer', index: true },
     token: { type: Number, required: true }, // daily token per shop, e.g. 7
     tokenDate: { type: String, required: true }, // YYYY-MM-DD (IST)
     accessKey: { type: String, required: true, select: false }, // lets customer check status
@@ -52,7 +53,8 @@ const jobSchema = new mongoose.Schema(
       default: 'pending',
       index: true,
     },
-    retentionHours: { type: Number, enum: [1, 6, 12, 24], default: 24 },
+    // hours the files are kept (0.25 = 15 minutes). Old jobs may have 1 / 1.5 / 6 / 12 / 24
+    retentionHours: { type: Number, min: 0.05, max: 24, default: 0.25 },
     expiresAt: { type: Date, required: true, index: true },
     filesDeleted: { type: Boolean, default: false, index: true },
     // Price is always computed on the server from the shop's rate card

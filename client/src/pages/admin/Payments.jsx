@@ -8,6 +8,7 @@ import Modal from '../../components/Modal';
 import StatusBadge from '../../components/StatusBadge';
 import Spinner from '../../components/Spinner';
 import { PageHead, Pager } from './ui';
+import { confirmDialog } from '../../lib/dialog';
 
 function Screenshot({ payment, onClose }) {
   const [url, setUrl] = useState(null);
@@ -39,7 +40,7 @@ export default function Payments() {
   useEffect(() => { load(); }, [load]);
 
   const approve = async (p) => {
-    if (!window.confirm(`Approve ${inr(p.amount)} From ${p.shop?.name}? Subscription Will Start.`)) return;
+    if (!(await confirmDialog({ title: `Approve ${inr(p.amount)}?`, message: `From ${p.shop?.name || 'This Shop'}. Their Subscription Will Start Right Away.`, tone: 'success', confirmText: 'Approve Payment' }))) return;
     try { await api(`/admin/payments/${p._id}/approve`, { method: 'POST', auth: 'admin' }); toast.success('Approved – Subscription Started'); load(); } catch (e) { toast.error(e.message); }
   };
   const doReject = async (e) => {

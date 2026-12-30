@@ -39,8 +39,32 @@ function getTransporter() {
   return transporter;
 }
 
+// Render free web services block SMTP ports 25/465/587, so prefer Brevo's HTTPS API (port 443).
+async function sendViaApi({ email, purpose, subject, text, html }) {
+  const { apiKey, senderEmail, senderName } = env.brevo;
+  if (!senderEmail) throw new HttpError(503, 'Brevo Sender Email Is Not Configured. Please Contact Support.', 'EMAIL_NOT_CONFIGURED');
+  let res;
+  try {
+    res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': apiKey, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ sender: { name: senderName, email: senderEmail }, to: [{ email }], subject, textContent: text, htmlContent: html }),
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    console.error(`[email] Brevo API ${purpose} network error`, { message: safeErrorText(error.message) });
+    throw new HttpError(502, 'Could Not Send Email. Please Try Again.', 'EMAIL_SEND_FAILED');
+  }
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    console.error(`[email] Brevo API ${purpose} failed`, { status: res.status, response: safeErrorText(body) });
+    throw new HttpError(502, 'Could Not Send Email. Check Brevo API Key And Verified Sender.', 'EMAIL_SEND_FAILED');
+  }
+}
+
 async function sendOtpEmail({ email, purpose, subject, text, html }) {
   const { senderEmail, senderName } = env.brevo;
+  if (env.brevo.apiKey) return sendViaApi({ email, purpose, subject, text, html });
   let info;
   try {
     info = await getTransporter().sendMail({
@@ -90,4 +114,14 @@ function sendPasswordResetOtp(email, otp) {
   });
 }
 
-module.exports = { sendRegistrationOtp, sendPasswordResetOtp };
+function sendLoginSecurityOtp(email, otp) {
+  return sendOtpEmail({
+    email,
+    purpose: 'login security OTP',
+    subject: 'Confirm your Devique Print sign-in',
+    text: `Your sign-in verification code is ${otp}. It expires in 10 minutes. If this was not you, change your password and contact support.`,
+    html: `<p>A sign-in needs additional verification.</p><p>Your code is:</p><p style="font-size:28px;font-weight:bold;letter-spacing:8px">${otp}</p><p>It expires in 10 minutes. If this was not you, change your password and contact support.</p>`,
+  });
+}
+
+module.exports = { sendRegistrationOtp, sendPasswordResetOtp, sendLoginSecurityOtp };

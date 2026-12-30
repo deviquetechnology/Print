@@ -10,6 +10,9 @@ const shopSchema = new mongoose.Schema(
     city: { type: String, trim: true, maxlength: 60 },
     // active = allowed by superadmin, suspended = blocked by superadmin
     status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+    suspendedAt: { type: Date, default: null },
+    suspendedReason: { type: String, trim: true, maxlength: 240, default: '' },
+    suspendedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     subscriptionEndsAt: { type: Date, default: null },
     currentPlan: { type: mongoose.Schema.Types.ObjectId, ref: 'Plan', default: null },
     trialUsed: { type: Boolean, default: false },

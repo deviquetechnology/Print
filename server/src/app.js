@@ -58,8 +58,11 @@ function createApp() {
   app.use('/api', apiLimiter);
   app.use('/api/auth', require('./routes/auth'));
   app.use('/api/public', require('./routes/public'));
+  app.use('/api/shop/support', require('./routes/shopSupport'));
   app.use('/api/shop', require('./routes/shop'));
   app.use('/api/billing', require('./routes/billing'));
+  app.use('/api/admin/support', require('./routes/adminSupport'));
+  app.use('/api/admin/sessions', require('./routes/adminSessions'));
   app.use('/api/admin', require('./routes/admin'));
 
   app.use(notFound);

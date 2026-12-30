@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  QrCode, Upload, Ticket, Printer, ShieldCheck, Timer, MonitorDown, Smartphone, Zap, BellRing, Check, ArrowRight, Menu, X,
+  QrCode, Upload, Ticket, Printer, ShieldCheck, Timer, Smartphone, Zap, BellRing, Check, ArrowRight, Menu, X,
   IndianRupee, LockKeyhole, ChevronDown, Store, PlayCircle,
 } from 'lucide-react';
 import VideoGuide from '../components/VideoGuide';
@@ -104,14 +104,13 @@ const STEPS = [
   { icon: QrCode, title: 'Customer Scans Shop QR', text: 'Your Shop Poster Has A Unique QR Code. No App, No Login Needed.' },
   { icon: Upload, title: 'Uploads Files With Settings', text: 'PDF, Photos Or Word. Copies, Colour, Both Sides, Page Range, Paper Size.' },
   { icon: Ticket, title: 'Gets A Token Number', text: 'Customer Just Tells The Token. You See The Job Instantly On Dashboard.' },
-  { icon: Printer, title: 'You Click Print', text: 'One Click Print Or Silent Print To Your Printer With The Desktop App.' },
+  { icon: Printer, title: 'You Click Print', text: 'Preview the file, choose your settings and print directly from the browser.' },
 ];
 
 const FEATURES = [
   { icon: Smartphone, title: 'No WhatsApp, No Pen Drive', text: 'Stop Saving Strangers\' Numbers And Virus-Filled Pen Drives.' },
-  { icon: Timer, title: 'Auto Delete After 1–24 Hours', text: 'Files Delete Themselves. Customer Privacy Stays Safe.' },
+  { icon: Timer, title: 'Auto Delete After 15 Minutes', text: 'Files Delete Themselves. Customer Privacy Stays Safe.' },
   { icon: ShieldCheck, title: 'Private Cloud Storage', text: 'Files Are Stored Privately. Only Your Dashboard Can Open Them.' },
-  { icon: MonitorDown, title: 'Windows Desktop App', text: 'Pick Your Printer Once. Jobs Print Silently With One Click.' },
   { icon: BellRing, title: 'Real-Time Notifications', text: 'Shop Gets A Ring The Second A File Arrives. Customer\'s Phone Lights Up When You Click Print.' },
   { icon: Zap, title: 'Live Job Queue', text: 'Token, Countdown, Preview, Print, Done. All In One Screen.' },
   { icon: IndianRupee, title: 'Your Price, Your Rules', text: 'Set B&W And Colour Rates Per Page, Or Type A Final Amount By Hand On Any Job.' },
@@ -123,7 +122,7 @@ const FAQ = [
   ['Does The Customer Need An App Or Login?', 'No. They Scan Your QR, Upload From Their Phone Browser And Get A Token. That\'s It.'],
   ['How Does The Customer Know The Print Is Ready?', 'The Moment You Click Print Or Mark Printed, Their Order Page Shows "Printed, Please Collect" With A Sound, Vibration And Notification.'],
   ['Can I Decide When The Customer Pays?', 'Yes. In Settings Choose "Right After Upload" Or "After Print Is Complete". You Can Also Type A Final Amount On Any Job.'],
-  ['What Happens To The Files?', 'They Are Stored Privately And Deleted Automatically After 1 To 24 Hours, Whatever The Customer Chose.'],
+  ['What Happens To The Files?', 'They Are Stored Privately And Deleted Automatically 15 Minutes After Upload.'],
   ['Which Files Can Be Printed?', 'PDF, JPG, PNG, WEBP, Word (DOC / DOCX) And Text Files, Up To 10 Files Per Order.'],
 ];
 
@@ -154,7 +153,6 @@ export default function Landing() {
   const show3D = idle3D && !slow3D;
   const [ready3D, setReady3D] = useState(false);
 
-  const desktopUrl = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '#';
 
   return (
     <div ref={root} className="overflow-x-hidden">
@@ -167,7 +165,6 @@ export default function Landing() {
             <a href="#videos" className="hover:text-brand-700">Videos</a>
             <a href="#features" className="hover:text-brand-700">Features</a>
             <a href="#pricing" className="hover:text-brand-700">Pricing</a>
-            <a href="#desktop" className="hover:text-brand-700">Desktop App</a>
           </nav>
           <div className="hidden items-center gap-2 md:flex">
             <Link to="/login" className="btn-outline">Login</Link>
@@ -177,7 +174,7 @@ export default function Landing() {
         </div>
         {menu && (
           <div className="space-y-1 border-t border-slate-100 bg-white px-4 py-3 md:hidden">
-            {[['#how', 'How It Works'], ['#videos', 'How To Use Videos'], ['#features', 'Features'], ['#pricing', 'Pricing'], ['#desktop', 'Desktop App']].map(([h, l]) => (
+            {[['#how', 'How It Works'], ['#videos', 'How To Use Videos'], ['#features', 'Features'], ['#pricing', 'Pricing']].map(([h, l]) => (
               <a key={h} href={h} onClick={() => setMenu(false)} className="block rounded-lg px-2 py-2 font-medium">{l}</a>
             ))}
             <div className="flex gap-2 pt-2"><Link to="/login" className="btn-outline flex-1">Login</Link><Link to="/register" className="btn-primary flex-1">Start Free</Link></div>
@@ -206,7 +203,7 @@ export default function Landing() {
               <a href="#videos" className="btn-outline btn-lg"><PlayCircle size={18} /> Watch How To Use</a>
             </div>
             <div className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-ink-soft">
-              {['Free Trial', 'Live Notifications', 'UPI / Razorpay', 'Windows Desktop App'].map((t) => (
+              {['Free Trial', 'Live Notifications', 'UPI / Razorpay', 'Browser Printing'].map((t) => (
                 <span key={t} className="flex items-center gap-1.5"><Check size={16} className="text-brand-600" /> {t}</span>
               ))}
             </div>
@@ -339,22 +336,6 @@ export default function Landing() {
           <h2 className="mt-2 text-3xl font-extrabold sm:text-4xl">Questions, Answered</h2>
         </div>
         <div className="mt-8 space-y-3">{FAQ.map(([q, a]) => <FaqItem key={q} q={q} a={a} />)}</div>
-      </section>
-
-      {/* Desktop */}
-      <section id="desktop" className="px-4 pb-20">
-        <div className="reveal mx-auto grid max-w-6xl items-center gap-8 overflow-hidden rounded-[2rem] bg-gradient-to-br from-brand-600 to-brand-800 p-8 text-white sm:p-12 lg:grid-cols-2">
-          <div>
-            <h2 className="text-3xl font-extrabold">Silent One Click Printing On Windows</h2>
-            <p className="mt-3 text-brand-100">Install The Devique Print Desktop App, Choose Your Printer Once And Print Jobs Directly — No Print Dialog. Get A Notification For Every New Job.</p>
-            <a href={desktopUrl} className="btn btn-lg mt-6 bg-white text-brand-700 hover:bg-brand-50"><MonitorDown size={18} /> Download For Windows</a>
-          </div>
-          <div className="grid grid-cols-2 gap-3 text-sm">
-            {['Printer Picker', 'Silent Print', 'New Job Alerts', 'Auto Updates Dashboard'].map((t) => (
-              <div key={t} className="rounded-2xl bg-white/10 p-4 font-semibold ring-1 ring-white/20"><Check size={16} className="mb-2" />{t}</div>
-            ))}
-          </div>
-        </div>
       </section>
 
       <footer className="border-t border-slate-100 py-10">

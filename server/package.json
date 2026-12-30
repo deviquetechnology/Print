@@ -6,9 +6,10 @@
   "main": "src/index.js",
   "type": "commonjs",
   "engines": {
-    "node": ">=18.17"
+    "node": ">=20.19"
   },
   "scripts": {
+    "test:fixes": "node --test test/fixes.test.js",
     "dev": "nodemon src/index.js",
     "start": "node src/index.js",
     "seed": "node scripts/seed.js",
@@ -35,11 +36,11 @@
     "helmet": "^8.0.0",
     "ioredis": "^6.2.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.0",
+    "mongoose": "^9.13.6",
     "morgan": "^1.10.0",
     "multer": "^2.0.2",
-    "node-cron": "^3.0.3",
-    "nodemailer": "^6.10.1",
+    "node-cron": "^4.6.2",
+    "nodemailer": "^11.4.0",
     "opossum": "^10.0.0",
     "pdf-lib": "^1.17.1",
     "qrcode": "^1.5.4",
@@ -47,14 +48,11 @@
     "razorpay": "^2.9.5",
     "socket.io": "^4.8.1",
     "web-push": "^4.0.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "mongodb-memory-server": "^10.1.3",
     "nodemon": "^3.1.9",
     "socket.io-client": "^4.8.4"
-  },
-  "overrides": {
-    "mongodb": "^6.22.0"
   }
 }

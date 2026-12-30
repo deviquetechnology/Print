@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@react-three/fiber": "^8.17.10",
+    "@tanstack/react-query": "^5.108.10",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.468.0",
     "pdf-lib": "^1.17.1",
@@ -17,7 +18,7 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-hot-toast": "^2.4.1",
-    "react-router-dom": "^6.28.0",
+    "react-router-dom": "^7.18.8",
     "socket.io-client": "^4.8.1",
     "three": "^0.170.0"
   },
