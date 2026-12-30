@@ -415,12 +415,12 @@ function PricingCard() {
             <p className="label mb-2 mt-4">How Can The Customer Pay?</p>
             <div className="grid gap-3 sm:grid-cols-2">
               {[
-                // [
-                //   "upiApp",
-                //   "UPI App Button",
-                //   "Opens GPay / PhonePe / Paytm With Amount Filled",
-                // ],
-                // ["qr", "Payment QR", "QR With Exact Amount + Download QR"],
+                [
+                  "upiApp",
+                  "UPI App Button",
+                  "Opens GPay / PhonePe / Paytm With Amount Filled",
+                ],
+                ["qr", "Payment QR", "QR With Exact Amount + Download QR"],
                 [
                   "shopQr",
                   "My Shop QR Image",
