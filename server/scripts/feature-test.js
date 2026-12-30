@@ -48,7 +48,7 @@ const step = async (name, fn) => { await fn(); pass += 1; console.log(`  ✔ ${n
     return { status: r.status, data: ct.includes('json') ? await r.json() : null };
   };
   const reg = async (email, shopName) => {
-    const challenge = await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@1234' } });
+    const challenge = await call('POST', '/auth/register', { body: { shopName, name: 'Owner', email, password: 'Shop@12345' } });
     assert.equal(challenge.status, 202);
     assert.match(lastOtp || '', /^\d{6}$/);
     const verified = await call('POST', '/auth/register/verify', { body: { email, otp: lastOtp } });

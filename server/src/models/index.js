@@ -8,6 +8,7 @@ module.exports = {
   CouponUse: require('./CouponUse'),
   ActivationCode: require('./ActivationCode'),
   Job: require('./Job'),
+  EarningEntry: require('./EarningEntry'),
   Counter: require('./Counter'),
   Setting: require('./Setting'),
   UploadLock: require('./UploadLock'),

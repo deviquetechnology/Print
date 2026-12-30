@@ -111,8 +111,8 @@ async function makePdf(pages, padMb) {
   const plan = (await call('GET', '/admin/plans', { token: admin })).data.plans[0];
   const shops = [];
   for (let i = 0; i < SHOPS; i += 1) {
-    const r = await call('POST', '/admin/shops', { token: admin, body: { ownerName: `Owner ${i}`, shopName: `Load Shop ${i}`, email: `shop${i}@load.test`, password: 'Shop@1234', planId: plan._id } });
-    const login = await call('POST', '/auth/login', { body: { email: `shop${i}@load.test`, password: 'Shop@1234' } });
+    const r = await call('POST', '/admin/shops', { token: admin, body: { ownerName: `Owner ${i}`, shopName: `Load Shop ${i}`, email: `shop${i}@load.test`, password: 'Shop@12345', planId: plan._id } });
+    const login = await call('POST', '/auth/login', { body: { email: `shop${i}@load.test`, password: 'Shop@12345' } });
     shops.push({ slug: r.data.shop.slug, token: login.data.token });
   }
   console.log(`\nLoad test: ${SHOPS} shops x ${CUSTOMERS} customers, 2 files each (PDF ${(fs.statSync(bigPdf).size / 1048576).toFixed(1)} MB + PNG), all from one IP\n`);

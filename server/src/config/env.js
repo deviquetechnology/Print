@@ -81,6 +81,8 @@ const env = {
   // Uploaded files (customer QR upload + shop walk-in upload) auto delete after this many minutes
   fileRetentionMinutes: num(process.env.FILE_RETENTION_MINUTES, 15),
   jobRecordRetentionDays: num(process.env.JOB_RECORD_RETENTION_DAYS, 7),
+  // earnings report lines (no files, no phone) are kept this long, so monthly / yearly reports keep working after jobs are purged
+  reportRetentionDays: num(process.env.REPORT_RETENTION_DAYS, 1095),
 };
 
 function assertEnv() {

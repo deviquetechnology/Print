@@ -9,7 +9,7 @@ const { Worker } = require('worker_threads');
 const P = require('./jobPricing');
 
 const SIZE = Number(process.env.PAGE_WORKERS) || 2;
-const TIMEOUT = Number(process.env.PAGE_COUNT_TIMEOUT_MS) || 15000;
+const TIMEOUT = Number(process.env.PAGE_COUNT_TIMEOUT_MS) || 30000 // Word files are converted with LibreOffice first;
 const QUEUE_MAX = Number(process.env.PAGE_QUEUE_MAX) || 200;
 const UNKNOWN = { totalPages: null, estimated: false };
 

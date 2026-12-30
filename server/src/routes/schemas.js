@@ -3,10 +3,11 @@ const { z } = require('zod');
 const objectId = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid Id');
 const password = z
   .string()
-  .min(8, 'Min 8 Characters')
+  .min(10, 'Min 10 Characters')
   .max(72)
   .regex(/[A-Za-z]/, 'Must Contain A Letter')
-  .regex(/[0-9]/, 'Must Contain A Number');
+  .regex(/[0-9]/, 'Must Contain A Number')
+  .regex(/[^A-Za-z0-9]/, 'Must Contain A Symbol');
 const phone = z
   .string()
   .trim()
@@ -61,10 +62,24 @@ module.exports = {
     upiId: upiId.optional(),
     upiPayeeName: z.string().trim().max(60).optional(),
     upiMerchant: z.boolean().optional(),
+    upiMcc: z.union([z.string().trim().regex(/^\d{4}$/, 'MCC Must Be 4 Digits'), z.literal('')]).optional(),
     // upload = customer sees price + Pay right after upload, after_print = only after the shop prints
     paymentWhen: z.enum(['upload', 'after_print']).optional(),
     showBill: z.boolean().optional(),
     payMethods: z.object({ upiApp: z.boolean(), qr: z.boolean(), shopQr: z.boolean(), cash: z.boolean() }).partial().optional(),
+    // services catalogue: the full list replaces the old one
+    services: z.array(z.object({
+      key: z.string().trim().min(1).max(40).regex(/^[a-z0-9-]+$/, 'Service Key: Only a-z, 0-9 And -'),
+      name: z.string().trim().min(1, 'Service Name Is Required').max(60),
+      unit: z.string().trim().max(30).optional().default(''),
+      price: z.coerce.number().min(0).max(100000),
+      active: z.boolean().optional().default(true),
+    })).max(30).optional()
+      .refine((l) => !l || new Set(l.map((s) => s.key)).size === l.length, 'Two Services Have The Same Key'),
+  }),
+  // shopkeeper sets the services on one job (qty 0 / missing = removed)
+  jobServices: z.object({
+    services: z.array(z.object({ key: z.string().trim().min(1).max(40), qty: z.coerce.number().int().min(0).max(500) })).max(20),
   }),
   // shopkeeper types the final amount by hand (null = go back to the rate card price)
   jobAmount: z.object({ amount: z.union([z.null(), z.coerce.number().min(0).max(100000)]) }),
@@ -78,7 +93,30 @@ module.exports = {
     }).partial().optional(),
     printSettings: printOverride.optional(),
   }),
-  jobPaymentStatus: z.object({ status: z.enum(['unpaid', 'verified', 'at_shop']) }),
+  jobPaymentStatus: z.object({ status: z.enum(['unpaid', 'verified', 'at_shop']), method: z.enum(['upi', 'cash']).optional() }),
+  shopAvailability: z.object({
+    manual: z.enum(['auto', 'open', 'closed']).optional(),
+    manualMinutes: z.number().int().min(5).max(7 * 1440).nullable().optional(), // null = till changed by hand
+    useHours: z.boolean().optional(),
+    hours: z.array(z.object({
+      closed: z.boolean(),
+      open: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM'),
+      close: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM'),
+    })).length(7).optional(),
+    busy: z.enum(['auto', 'on', 'off']).optional(),
+    busyAtJobs: z.number().int().min(1).max(200).optional(),
+    waitMode: z.enum(['auto', 'manual', 'off']).optional(),
+    waitMinutes: z.number().int().min(0).max(600).optional(),
+    minutesPerJob: z.number().min(0.5).max(60).optional(),
+    acceptWhenClosed: z.boolean().optional(),
+    note: z.string().trim().max(140).optional(),
+    show: z.object({ status: z.boolean().optional(), busy: z.boolean().optional(), wait: z.boolean().optional(), hours: z.boolean().optional() }).optional(),
+  }),
+  earningsReport: z.object({
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+    group: z.enum(['day', 'month']).default('day'),
+  }),
   customerPayment: z.object({
     key: z.string().length(32),
     method: z.enum(['upi', 'shop']),
@@ -158,6 +196,7 @@ module.exports = {
     note: z.string().trim().max(500).optional().default(''),
     retentionHours: z.coerce.number().optional(), // ignored: files always auto delete after FILE_RETENTION_MINUTES
     options: z.string().max(20000).optional().default('[]'),
+    services: z.string().max(4000).optional().default('[]'), // JSON [{ key, qty }] from the shop's services catalogue
   }),
   plan: z.object({
     name: z.string().trim().min(2).max(60),

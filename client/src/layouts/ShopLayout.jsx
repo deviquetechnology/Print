@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, Lock, Ban, Menu, X, MessageCircle, UploadCloud } from 'lucide-react';
+import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, Lock, Ban, Menu, X, MessageCircle, UploadCloud, BarChart3, Clock } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import AgreementGate from '../components/AgreementGate';
@@ -11,6 +11,8 @@ import { dateOnly } from '../lib/format';
 const NAV = [
   { to: '/dashboard', end: true, icon: LayoutDashboard, label: 'Print Jobs' },
   { to: '/dashboard/manual-upload', icon: UploadCloud, label: 'Walk-In Upload' },
+  { to: '/dashboard/timing', icon: Clock, label: 'Shop Timing & Status' },
+  { to: '/dashboard/reports', icon: BarChart3, label: 'Earnings Report' },
   { to: '/dashboard/qr', icon: QrCode, label: 'Shop QR & Poster' },
   { to: '/dashboard/billing', icon: CreditCard, label: 'Plan & Billing' },
   { to: '/dashboard/settings', icon: Settings, label: 'Settings' },
@@ -53,9 +55,10 @@ export default function ShopLayout() {
   const isBilling = loc.pathname.startsWith('/dashboard/billing');
   const isSettings = loc.pathname.startsWith('/dashboard/settings');
   const isSupport = loc.pathname.startsWith('/dashboard/support');
+  const isReports = loc.pathname.startsWith('/dashboard/reports'); // old earnings stay readable after the plan ends
   let content = <Outlet context={{ shop, refresh }} />;
   if (shop?.status === 'suspended' && !isSettings && !isSupport) content = <Suspended reason={shop?.suspendedReason} />;
-  else if (!shop?.subscription?.active && !isBilling && !isSettings) content = <SubscriptionExpired shop={shop} />;
+  else if (!shop?.subscription?.active && !isBilling && !isSettings && !isReports) content = <SubscriptionExpired shop={shop} />;
 
 
   const sidebar = (

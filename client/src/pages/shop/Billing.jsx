@@ -7,6 +7,9 @@ import { inr, dateOnly, dateTime } from '../../lib/format';
 import Spinner from '../../components/Spinner';
 import StatusBadge from '../../components/StatusBadge';
 
+/** Bug #34: plan names like "one month" show as "One Month" */
+const titleCase = (v) => String(v || '').replace(/\b([a-z])/g, (m) => m.toUpperCase());
+
 function loadRazorpay() {
   if (window.Razorpay) return Promise.resolve(true);
   return new Promise((resolve) => {
@@ -52,7 +55,9 @@ function UpiPay({ upi, plan, quote, coupon, onDone }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const amount = quote?.amount ?? plan.priceInr;
-  const upiLink = `upi://pay?pa=${encodeURIComponent(upi.upiId)}&pn=${encodeURIComponent(upi.payeeName || 'Devique Technology')}&am=${amount}&cu=INR&tn=${encodeURIComponent(`Devique Print ${plan.name}`)}`;
+  // Bug #1: unique tr per attempt. Manual UPI is a personal/admin VPA, so customers scan the QR and enter the UTR.
+  const [txnRef] = useState(() => `DPB${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`);
+  const upiLink = `upi://pay?pa=${encodeURIComponent(upi.upiId)}&pn=${encodeURIComponent(upi.payeeName || 'Devique Technology')}&tr=${txnRef}&am=${Number(amount).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Devique Print ${titleCase(plan.name)}`)}`;
   const submit = async (e) => {
     e.preventDefault();
     if (!file) return toast.error('Please Upload Payment Screenshot');
@@ -77,14 +82,15 @@ function UpiPay({ upi, plan, quote, coupon, onDone }) {
     <form onSubmit={submit} className="grid gap-5 sm:grid-cols-[200px_1fr]">
       <div className="text-center">
         {upi.qrUrl ? <img src={assetUrl(upi.qrUrl)} alt="UPI QR" className="mx-auto w-48 rounded-2xl border border-slate-100" /> : <div className="grid h-48 place-items-center rounded-2xl bg-slate-50 text-xs text-ink-mute">No QR Image</div>}
-        <a href={upiLink} className="btn-soft btn-sm mt-3 sm:hidden">Open UPI App</a>
+        {/* Bug #1: manual UPI is a personal VPA, so no app-intent button (GPay/PhonePe decline it). Scan QR or pay to the UPI ID, then enter the UTR. */}
+        {upi.merchant && <a href={upiLink} className="btn-soft btn-sm mt-3 sm:hidden">Open UPI App</a>}
       </div>
       <div className="space-y-3">
         <div className="rounded-2xl bg-brand-50 p-4">
           <p className="text-xs font-semibold uppercase text-ink-mute">Pay Exactly</p>
           <p className="font-display text-3xl font-extrabold text-brand-700">{inr(amount)}</p>
           <div className="mt-2 flex items-center gap-2 text-sm"><span className="font-mono font-semibold">{upi.upiId}</span>
-            <button type="button" className="text-brand-700" onClick={() => { navigator.clipboard.writeText(upi.upiId); toast.success('UPI Id Copied'); }}><Copy size={14} /></button>
+            <button type="button" className="text-brand-700" aria-label="Copy UPI ID" onClick={() => { navigator.clipboard.writeText(upi.upiId); toast.success('UPI Id Copied'); }}><Copy size={14} /></button>
           </div>
         </div>
         <div><label className="label">UTR / Transaction Id</label><input className="input font-mono" required value={utr} onChange={(e) => setUtr(e.target.value.replace(/\s/g, ''))} placeholder="12 Digit UTR From UPI App" /></div>
@@ -118,7 +124,16 @@ export default function Billing() {
     setHistory(h);
     setMethod((m) => m || (o.methods.razorpay ? 'razorpay' : o.methods.upi ? 'upi' : null));
   }, []);
-  useEffect(() => { load().catch((e) => toast.error(e.message)); }, [load]);
+  const [loadError, setLoadError] = useState('');
+  // Bug #15: first load can hit a cold API; retry once, then show a Retry button instead of a blank page
+  const firstLoad = useCallback(async () => {
+    setLoadError('');
+    try { await load(); } catch {
+      await new Promise((r) => setTimeout(r, 1500));
+      try { await load(); } catch (e) { setLoadError(e.message || 'Could Not Load Billing'); }
+    }
+  }, [load]);
+  useEffect(() => { firstLoad(); }, [firstLoad]);
 
   const done = async () => {
     setPlan(null); setQuote(null); setCoupon('');
@@ -173,6 +188,15 @@ export default function Billing() {
     }
   };
 
+  if (!opt && loadError) {
+    return (
+      <div className="card mx-auto max-w-md p-6 text-center">
+        <p className="font-bold">Could Not Load Plan & Billing</p>
+        <p className="mt-1 text-sm text-ink-soft">{loadError}</p>
+        <button type="button" className="btn-primary mt-4" onClick={firstLoad}>Retry</button>
+      </div>
+    );
+  }
   if (!opt) return <Spinner full />;
   const sub = opt.subscription;
   const anyPay = opt.methods.razorpay || opt.methods.upi;
@@ -198,7 +222,7 @@ export default function Billing() {
         {opt.plans.map((p) => (
           <div key={p._id} className={`card flex flex-col p-5 transition ${plan?._id === p._id ? 'ring-2 ring-brand-500' : ''}`}>
             <div className="flex items-start justify-between gap-2">
-              <h3 className="font-bold">{p.name}</h3>
+              <h3 className="font-bold">{titleCase(p.name)}</h3>
               {p.trialDays > 0 && opt.trialAvailable && !sub.active && <span className="chip bg-emerald-50 text-emerald-700">{p.trialDays} Day Trial</span>}
             </div>
             <p className="mt-2"><span className="font-display text-3xl font-extrabold">{inr(p.priceInr)}</span><span className="text-sm text-ink-mute"> / {p.durationDays} Days</span></p>
@@ -216,7 +240,7 @@ export default function Billing() {
       {plan && (
         <div className="card p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="font-bold">Pay For {plan.name}</h2>
+            <h2 className="font-bold">Pay For {titleCase(plan.name)}</h2>
             <div className="text-right text-sm">
               {quote?.discount ? <p className="text-ink-mute line-through">{inr(quote.original)}</p> : null}
               <p className="font-display text-2xl font-extrabold">{inr(quote?.amount ?? plan.priceInr)}</p>
@@ -252,11 +276,11 @@ export default function Billing() {
               <thead><tr className="table-head"><th className="py-2">Date</th><th>Plan</th><th>Method</th><th>Amount</th><th>Status</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {history.payments.map((p) => (
-                  <tr key={p._id}><td className="py-2.5">{dateTime(p.createdAt)}</td><td>{p.planSnapshot?.name}</td><td className="capitalize">{p.method === 'upi' ? 'UPI' : p.method}</td><td>{inr(p.amount)}</td>
+                  <tr key={p._id}><td className="py-2.5">{dateTime(p.createdAt)}</td><td>{titleCase(p.planSnapshot?.name)}</td><td className="capitalize">{p.method === 'upi' ? 'UPI' : p.method}</td><td>{inr(p.amount)}</td>
                     <td><StatusBadge status={p.status} label={p.status === 'pending' ? 'Under Review' : undefined} />{p.rejectReason && <p className="text-xs text-red-600">{p.rejectReason}</p>}</td></tr>
                 ))}
                 {history.subscriptions.filter((s) => ['code', 'trial', 'admin'].includes(s.source)).map((s) => (
-                  <tr key={s._id}><td className="py-2.5">{dateTime(s.createdAt)}</td><td>{s.plan?.name || 'Extension'}</td><td className="capitalize">{s.source === 'code' ? 'Activation Code' : s.source}</td><td>+{s.days} Days</td><td><StatusBadge status="paid" label="Active" /></td></tr>
+                  <tr key={s._id}><td className="py-2.5">{dateTime(s.createdAt)}</td><td>{titleCase(s.plan?.name) || 'Extension'}</td><td className="capitalize">{s.source === 'code' ? 'Activation Code' : s.source}</td><td>+{s.days} Days</td><td><StatusBadge status="paid" label="Active" /></td></tr>
                 ))}
               </tbody>
             </table>

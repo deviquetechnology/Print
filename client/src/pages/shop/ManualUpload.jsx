@@ -7,8 +7,6 @@ import { api } from '../../lib/api';
 
 const DEFAULT_OPTIONS = { copies: 1, color: 'bw', sides: 'single', pageRange: '', paperSize: 'A4' };
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt';
-const MAX_FILES = 10;
-const MAX_MB = 10;
 
 export default function ManualUpload() {
   const navigate = useNavigate();
@@ -24,6 +22,9 @@ export default function ManualUpload() {
     queryFn: () => api('/shop/settings', { auth: 'shop' }),
     staleTime: 60_000,
   });
+  // Bug #11: same file limits as the customer QR page (both come from the server)
+  const MAX_MB = settings.data?.limits?.maxFileMb || 25;
+  const MAX_FILES = settings.data?.limits?.maxFiles || 10;
 
   const totalBytes = useMemo(() => files.reduce((n, f) => n + f.size, 0), [files]);
   const addFiles = (list) => {

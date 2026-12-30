@@ -16,7 +16,7 @@ export function connectSocket({ who, jobId, key } = {}) {
   return io(ORIGIN, {
     path: '/socket.io',
     auth,
-    transports: ['websocket', 'polling'],
+    transports: ['websocket'], // Bug #26: skip the slow long-polling handshake
     reconnection: true,
     reconnectionDelay: 2000,
     reconnectionDelayMax: 15000,

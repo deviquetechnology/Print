@@ -1,4 +1,5 @@
 const express = require('express');
+const { touchShopActivity } = require('../services/shopHealth');
 const crypto = require('crypto');
 const fs = require('fs');
 const S = require('./schemas');
@@ -34,13 +35,18 @@ async function findShop(slug) {
   return shop;
 }
 
+const { computeStatus, publicStatus } = require('../services/openStatus');
+// jobs waiting to be printed (wait time + busy). Cheap indexed count.
+const pendingCount = (shopId) => Job.countDocuments({ shop: shopId, status: 'pending', expiresAt: { $gt: new Date() } });
+
 router.get('/shops/:slug', asyncHandler(async (req, res) => {
   const shop = await findShop(req.params.slug);
   // short browser cache + ETag (304 on repeat visits); the server re-prices every upload anyway
-  res.set('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
+  res.set('Cache-Control', 'public, max-age=10, stale-while-revalidate=20'); // open / busy status stays fresh
   res.json({
     shop: { name: shop.name, slug: shop.slug, city: shop.city, address: shop.address, phone: shop.phone },
     active: shop.isAcceptingJobs(),
+    availability: shop.isAcceptingJobs() ? publicStatus(computeStatus(shop, await pendingCount(shop._id))) : null,
     limits: { maxFileMb: env.maxFileMb, maxFiles: env.maxFilesPerJob, retentionHours: [env.fileRetentionMinutes / 60], retentionMinutes: env.fileRetentionMinutes },
     pricing: P.publicPricing(shop),
   });
@@ -50,6 +56,8 @@ router.get('/shops/:slug', asyncHandler(async (req, res) => {
 const shopMustBeActive = asyncHandler(async (req, _res, next) => {
   const shop = await findShop(req.params.slug);
   if (!shop.isAcceptingJobs()) throw new HttpError(403, 'Shop Not Active. Please Contact The Shop.', 'SHOP_NOT_ACTIVE');
+  const st = computeStatus(shop, 0);
+  if (!st.acceptsUploads) throw new HttpError(403, `Shop Is Closed Now.${st.opensLabel ? ` Opens ${st.opensLabel}.` : ''} Please Upload When The Shop Is Open.`, 'SHOP_CLOSED');
   req.shop = shop;
   next();
 });
@@ -182,7 +190,8 @@ router.post(
     const expiresAt = addHours(now, retention);
     const tokenDate = istDateString(now);
     const accessKey = crypto.randomBytes(16).toString('hex');
-    const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing);
+    const services = P.buildServices(P.parseServicesField(req.body.services), req.shop.pricing);
+    const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing, services);
     const idemKey = req.uploadLockId ? req.get('Idempotency-Key') : undefined;
 
     let job;
@@ -198,6 +207,7 @@ router.post(
         customerPhone: req.body.customerPhone,
         note: req.body.note,
         files: uploaded,
+        services,
         amount,
         pricePartial: partial,
         payment: { status: amount > 0 ? 'unpaid' : 'none' },
@@ -210,6 +220,7 @@ router.post(
       throw e;
     }
     if (req.uploadLockId) await UploadLock.updateOne({ _id: req.uploadLockId }, { $set: { job: job._id } });
+    touchShopActivity(req.shop._id, 'customer', job.createdAt); // shop health (admin churn list)
     // live: ring the shop dashboard at once (polling stays as a fallback)
     emitToShop(req.shop._id, 'job:new', {
       jobId: String(job._id), token: job.token, files: job.files.length, customerName: job.customerName || '', amount: job.amount ?? null, createdAt: job.createdAt,
@@ -248,6 +259,8 @@ async function customerPriceView(shop, job, { withQr = false } = {}) {
     amount: pub.showPrice || pub.acceptUpi || manual || pub.paymentWhen === 'after_print' ? job.amount : null,
     pricePartial: pub.showPrice && !manual ? job.pricePartial : false,
     breakdown: pub.showPrice && !manual ? job.files.map((f) => ({ name: f.originalName, pages: f.pages, pagesEstimated: f.pagesEstimated, copies: f.options.copies, price: f.price })) : [],
+    // extra services always listed (so the customer sees what was asked for); price only when prices are shown
+    services: (job.services || []).map((s) => ({ name: s.name, unit: s.unit, qty: s.qty, ...(pub.showPrice && !manual ? { unitPrice: s.unitPrice, price: s.price } : {}) })),
     payment: { status: job.payment?.status || 'none', utr: job.payment?.utr || null, online: false },
   };
   // Online UPI only when the shop turned it on and the full amount is known

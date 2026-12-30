@@ -51,9 +51,24 @@ export async function countFilePages(file) {
 
 export const round2 = (n) => Math.round(n * 100) / 100;
 
+/** Ready-made services a shop can add to its rate card (shop sets its own rate) */
+export const SERVICE_PRESETS = [
+  { key: 'lamination', name: 'Lamination', unit: 'Per Sheet', price: 0, active: true },
+  { key: 'binding', name: 'Binding', unit: 'Per Book', price: 0, active: true },
+  { key: 'spiral', name: 'Spiral Binding', unit: 'Per Book', price: 0, active: true },
+  { key: 'photo-print', name: 'Photo Print (4×6)', unit: 'Per Photo', price: 0, active: true },
+  { key: 'passport-photo', name: 'Passport Photos', unit: 'Set Of 8', price: 0, active: true },
+];
+
+/** Estimate of the chosen services: [{ key, qty }] x shop services (with price) */
+export function servicesTotal(picked, services) {
+  const by = new Map((services || []).map((s) => [s.key, s]));
+  return round2((picked || []).reduce((sum, p) => sum + (Number(by.get(p.key)?.price) || 0) * (p.qty || 0), 0));
+}
+
 /** UPI app buttons, all built from the same params the server sent */
 export function upiApps(upi) {
-  const q = ['pa', 'pn', 'am', 'cu', 'tn'].map((k) => `${k}=${encodeURIComponent(upi[k] ?? '').replace(/%40/g, '@')}`).join('&');
+  const q = ['pa', 'pn', 'mc', 'tr', 'am', 'cu', 'tn'].filter((k) => upi[k]).map((k) => `${k}=${encodeURIComponent(upi[k] ?? '').replace(/%40/g, '@')}`).join('&');
   // Only the standard upi:// intent. App-specific schemes (tez://, phonepe://, paytmmp://) are
   // deprecated and are the ones most often blocked as "risky" by the banks.
   return [{ id: 'any', label: 'Pay With UPI App', href: `upi://pay?${q}`, primary: true }];

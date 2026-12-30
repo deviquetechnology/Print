@@ -14,6 +14,8 @@ const Billing = lazy(() => import('./pages/shop/Billing'));
 const ShopSettings = lazy(() => import('./pages/shop/Settings'));
 const ShopSupport = lazy(() => import('./pages/shop/Support'));
 const ManualUpload = lazy(() => import('./pages/shop/ManualUpload'));
+const Reports = lazy(() => import('./pages/shop/Reports'));
+const Timing = lazy(() => import('./pages/shop/Timing'));
 const AdminLayout = lazy(() => import('./layouts/AdminLayout'));
 const AdminStats = lazy(() => import('./pages/admin/Stats'));
 const AdminShops = lazy(() => import('./pages/admin/Shops'));
@@ -27,6 +29,7 @@ const AdminPassword = lazy(() => import('./pages/admin/Password'));
 const AdminSupport = lazy(() => import('./pages/admin/Support'));
 const AdminAgreements = lazy(() => import('./pages/admin/Agreements'));
 const AdminSessions = lazy(() => import('./pages/admin/Sessions'));
+const AdminHealth = lazy(() => import('./pages/admin/Health'));
 
 // Start downloading the current page's chunk right away (in parallel with React starting up)
 // instead of only after the first render asks for it.
@@ -44,6 +47,9 @@ export default function App() {
         <Route path="/" element={<Landing />} />
         <Route path="/s/:slug" element={<Upload />} />
         <Route path="/login" element={<ShopLogin />} />
+        <Route path="/forgot-password" element={<ShopLogin />} />
+        <Route path="/reset-password" element={<ShopLogin />} />
+        <Route path="/forgot" element={<Navigate to="/forgot-password" replace />} />
         <Route path="/register" element={<ShopRegister />} />
         <Route path="/dashboard" element={<ShopLayout />}>
           <Route index element={<Dashboard />} />
@@ -52,6 +58,8 @@ export default function App() {
           <Route path="settings" element={<ShopSettings />} />
           <Route path="support" element={<ShopSupport />} />
           <Route path="manual-upload" element={<ManualUpload />} />
+          <Route path="reports" element={<Reports />} />
+          <Route path="timing" element={<Timing />} />
         </Route>
         <Route path="/admin/login" element={<Navigate to="/login" replace />} />
         <Route path="/admin" element={<AdminLayout />}>
@@ -67,6 +75,7 @@ export default function App() {
           <Route path="support" element={<AdminSupport />} />
           <Route path="agreements" element={<AdminAgreements />} />
           <Route path="sessions" element={<AdminSessions />} />
+          <Route path="health" element={<AdminHealth />} />
         </Route>
         <Route path="/renew" element={<Navigate to="/dashboard/billing" replace />} />
         <Route path="*" element={<NotFound />} />

@@ -46,7 +46,7 @@ function createApp() {
 
   app.use(express.json({ limit: '100kb' }));
   // health is mounted before the limiter so wake-up pings are never rate limited
-  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'devique-print', time: new Date().toISOString(), ip: clientIp(req) }));
+  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'devique-print', time: new Date().toISOString() }));
   // readiness: the load balancer stops sending traffic to an instance whose DB link is down
   app.get('/api/health/ready', (req, res) => {
     const db = mongoose.connection.readyState === 1;
@@ -63,6 +63,7 @@ function createApp() {
   app.use('/api/billing', require('./routes/billing'));
   app.use('/api/admin/support', require('./routes/adminSupport'));
   app.use('/api/admin/sessions', require('./routes/adminSessions'));
+  app.use('/api/admin/health', require('./routes/adminHealth'));
   app.use('/api/admin', require('./routes/admin'));
 
   app.use(notFound);

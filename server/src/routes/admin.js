@@ -6,7 +6,7 @@ const { activationCode } = require('../utils/codes');
 const { istDateString } = require('../utils/time');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
-const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, Setting, Agreement, AgreementAcceptance, Session } = require('../models');
+const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, EarningEntry, Setting, Agreement, AgreementAcceptance, Session } = require('../models');
 const { seedDefaultAgreements } = require('../services/agreements');
 const { slugify } = require('../utils/codes');
 const { addSubscription, adjustSubscription, subscriptionStatus } = require('../services/subscription');
@@ -29,16 +29,26 @@ const page = (req) => {
 // ---------------- Stats ----------------
 router.get('/stats', asyncHandler(async (_req, res) => {
   const now = new Date();
-  const [shops, activeSubs, revenueAgg, jobsToday, pendingPayments, suspended] = await Promise.all([
+  const idleCutoff = new Date(now.getTime() - 7 * 24 * 3600 * 1000);
+  const [shops, activeSubs, revenueAgg, jobsToday, pendingPayments, suspended, inactive7] = await Promise.all([
     Shop.countDocuments(),
     Shop.countDocuments({ subscriptionEndsAt: { $gt: now }, status: 'active' }),
     Payment.aggregate([{ $match: { status: 'paid' } }, { $group: { _id: '$method', total: { $sum: '$amount' }, count: { $sum: 1 } } }]),
     Job.countDocuments({ tokenDate: istDateString(now) }),
     Payment.countDocuments({ status: 'pending' }),
     Shop.countDocuments({ status: 'suspended' }),
+    // Shop Health call list: running plan, no job for 7+ days (or never), not snoozed
+    Shop.countDocuments({
+      status: 'active',
+      subscriptionEndsAt: { $gt: now },
+      $and: [
+        { $or: [{ lastJobAt: { $ne: null, $lte: idleCutoff } }, { lastJobAt: null, createdAt: { $lte: idleCutoff } }] },
+        { $or: [{ 'followUp.snoozedUntil': null }, { 'followUp.snoozedUntil': { $lte: now } }] },
+      ],
+    }),
   ]);
   const revenue = revenueAgg.reduce((s, r) => s + r.total, 0);
-  res.json({ shops, activeSubs, revenue: Math.round(revenue * 100) / 100, revenueByMethod: revenueAgg, jobsToday, pendingPayments, suspended });
+  res.json({ shops, activeSubs, revenue: Math.round(revenue * 100) / 100, revenueByMethod: revenueAgg, jobsToday, pendingPayments, suspended, inactive7 });
 }));
 
 // ---------------- Shops ----------------
@@ -147,6 +157,7 @@ router.delete('/shops/:id', asyncHandler(async (req, res) => {
   const payRes = await Payment.updateMany({ shop: shop._id }, { $set: { shopDeleted: true, shopLabel: label }, $unset: { screenshot: 1 } });
   const [jobsDel] = await Promise.all([
     Job.deleteMany({ shop: shop._id }),
+    EarningEntry.deleteMany({ shop: shop._id }),
     Subscription.deleteMany({ shop: shop._id }),
     User.deleteMany({ $or: [{ _id: shop.owner }, { shop: shop._id }], role: 'shopkeeper' }),
     Session.deleteMany({ user: shop.owner }),

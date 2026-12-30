@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Store, BadgeCheck, IndianRupee, Printer, Hourglass, Ban } from 'lucide-react';
+import { Store, BadgeCheck, IndianRupee, Printer, Hourglass, Ban, PhoneCall } from 'lucide-react';
 import { adminStats } from '../../lib/adminStats';
 import { inr } from '../../lib/format';
 import Spinner from '../../components/Spinner';
@@ -17,6 +17,7 @@ export default function Stats() {
     [Printer, 'Jobs Today', s.jobsToday],
     [Hourglass, 'Pending UPI Payments', s.pendingPayments, '/admin/payments'],
     [Ban, 'Suspended Shops', s.suspended, '/admin/shops'],
+    [PhoneCall, 'Shops To Call (7+ Days Idle)', s.inactive7 ?? 0, '/admin/health'],
   ];
   return (
     <div className="mx-auto max-w-6xl">

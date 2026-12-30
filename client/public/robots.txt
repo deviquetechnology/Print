@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /dashboard
+Disallow: /admin
+Disallow: /s/
+
+Sitemap: https://printfy.deviquetechnology.in/sitemap.xml

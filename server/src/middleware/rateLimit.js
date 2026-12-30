@@ -24,8 +24,9 @@ function storeFor(prefix) {
   return new RedisStore({ prefix: `rl:${prefix}:`, sendCommand: (...args) => redis.call(...args) });
 }
 
-const make = (name, windowMin, max, message, keyFn) =>
+const make = (name, windowMin, max, message, keyFn, extra = {}) =>
   rateLimit({
+    ...extra,
     windowMs: windowMin * 60 * 1000,
     limit: env.isTest && !process.env.RATE_LIMIT_TEST ? 10000 : max,
     standardHeaders: 'draft-7',
@@ -42,13 +43,15 @@ const make = (name, windowMin, max, message, keyFn) =>
 module.exports = {
   clientIp,
   // per IP + email: stops guessing one account's password
-  authLimiter: make('auth', 15, 30, 'Too Many Login Attempts. Please Try After 15 Minutes.',
-    (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`),
+  authLimiter: make('auth', 15, 5, 'Too Many Login Attempts. Please Try After 15 Minutes.',
+    (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`,
+    { skipSuccessfulRequests: true }), // Bug #4: 5 wrong tries / 15 min, successful logins do not count
   // per IP only: stops one IP trying many different emails (credential stuffing)
   authIpLimiter: make('authip', 15, 100, 'Too Many Login Attempts From Your Network. Please Try After 15 Minutes.'),
   emailOtpIpLimiter: make('emailotp-ip', 15, 30, 'Too Many Verification Requests From Your Network. Please Try Later.'),
-  emailOtpLimiter: make('emailotp', 15, 10, 'Too Many Verification Requests For This Email. Please Try Later.',
-    (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`),
+  emailOtpLimiter: make('emailotp', 15, 5, 'Too Many Wrong Codes For This Email. Please Try After 15 Minutes.',
+    (req) => `${clientIp(req)}|${String(req.body?.email || '').toLowerCase().slice(0, 120)}`,
+    { skipSuccessfulRequests: true }),
   uploadLimiter: make('upload', 15, 300, 'Too Many Uploads. Please Try After Some Time.',
     (req) => `${clientIp(req)}|${String(req.params.slug || req.params.id || '').toLowerCase().slice(0, 80)}`),
   paymentLimiter: make('pay', 15, 30, 'Too Many Payment Requests. Please Try After Some Time.'),

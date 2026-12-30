@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, Fragment } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X, IdCard, SlidersHorizontal, UserSquare, ShieldCheck, RotateCw } from 'lucide-react';
+import { Printer, Download, Eye, CheckCheck, Trash2, FileText, Image as ImageIcon, FileType2, Inbox, Phone, StickyNote, RefreshCw, QrCode, BellRing, Pencil, ArrowLeft, IndianRupee, BadgeCheck, Receipt, X, IdCard, SlidersHorizontal, UserSquare, ShieldCheck, RotateCw, Layers, Plus, Banknote, Smartphone, BarChart3 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { take } from '../../lib/prefetch';
 import { enablePush, showLocal, isIos, isStandalone } from '../../lib/push';
@@ -21,6 +21,7 @@ import StatusBadge from '../../components/StatusBadge';
 import Empty from '../../components/Empty';
 import Modal from '../../components/Modal';
 import Spinner from '../../components/Spinner';
+import StatusPill from '../../components/OpenStatusPill';
 import { downloadMarkedBlob, downloadShopFile } from '../../lib/watermark';
 
 const TABS = [['active', 'Active'], ['done', 'Done'], ['expired', 'Expired'], ['all', 'All']];
@@ -294,7 +295,63 @@ function ScreenshotModal({ job, onClose }) {
   );
 }
 
-const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onEdit, onShot, onDownload, printedFiles = [], onFilePrinted, onPrintProgressClear }) {
+/** Extra services on one job: shopkeeper adds / changes / removes (server re-prices) */
+function ServicesModal({ open, job, catalogue, onClose, onSaved }) {
+  const [qty, setQty] = useState({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) setQty(Object.fromEntries((job.services || []).map((s) => [s.key, s.qty])));
+  }, [open, job]);
+  // shop's catalogue + any line on the job the shop no longer offers
+  const rows = [...catalogue.map((c) => ({ ...c, unitPrice: c.price })), ...(job.services || []).filter((s) => !catalogue.some((c) => c.key === s.key))];
+  const set = (k, n) => setQty({ ...qty, [k]: Math.max(0, Math.min(500, n)) });
+  const save = async () => {
+    setBusy(true);
+    try {
+      const services = Object.entries(qty).filter(([, n]) => n > 0).map(([key, n]) => ({ key, qty: n }));
+      const r = await api(`/shop/jobs/${job._id}/services`, { method: 'PUT', auth: 'shop', body: { services } });
+      toast.success(r.priceChanged && r.job.amount !== null ? `Services Saved · New Price ${inr(r.job.amount)}` : 'Services Saved');
+      onSaved(r.job);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open={open} onClose={() => !busy && onClose()} title={`Services · Token #${job.token}`}>
+      {rows.length === 0 ? (
+        <p className="text-sm text-ink-soft">No Services In Your Rate Card Yet. Add Lamination, Binding, Spiral, Photo Prints And More In <Link to="/dashboard/settings#pricing" className="font-semibold text-brand-700 underline">Settings</Link>.</p>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {rows.map((s) => {
+            const n = qty[s.key] || 0;
+            return (
+              <div key={s.key} className="flex items-center justify-between gap-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate font-semibold">{s.name}{s.active === false ? <span className="ml-1 text-xs font-normal text-ink-mute">(Hidden From Customers)</span> : ''}</p>
+                  <p className="text-xs text-ink-mute">{inr(s.unitPrice || 0)} {s.unit}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button type="button" className="btn-outline btn-sm !px-2.5" onClick={() => set(s.key, n - 1)} disabled={!n}>−</button>
+                  <input className="input w-14 py-1.5 text-center" inputMode="numeric" value={n} onChange={(e) => set(s.key, parseInt(e.target.value, 10) || 0)} />
+                  <button type="button" className="btn-outline btn-sm !px-2.5" onClick={() => set(s.key, n + 1)}>+</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <p className="mt-3 text-xs text-ink-mute">A Service Already On The Order Keeps The Rate It Was Added With.{job.amountManual ? ' This Order Has A Manual Amount, So The Total Does Not Change.' : ''}</p>
+      <div className="mt-4 flex justify-end gap-2">
+        <button type="button" className="btn-outline" onClick={onClose} disabled={busy}>Cancel</button>
+        <button type="button" className="btn-primary" onClick={save} disabled={busy || rows.length === 0}>{busy ? 'Saving…' : 'Save Services'}</button>
+      </div>
+    </Modal>
+  );
+}
+
+const JobCard = memo(function JobCard({ job, shopName, catalogue = [], onChanged, onPreview, onEdit, onShot, onDownload, printedFiles = [], onFilePrinted, onPrintProgressClear }) {
   const [busy, setBusy] = useState('');
   const act = async (key, fn) => {
     setBusy(key);
@@ -416,19 +473,21 @@ const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onE
   };
   const live = job.downloadable;
   const pay = job.payment || { status: 'none' };
-  const setPayment = (status) => act(`pay-${status}`, async () => {
-    await api(`/shop/jobs/${job._id}/payment`, { method: 'PATCH', auth: 'shop', body: { status } });
-    if (status === 'verified') toast.success(`Payment ${inr(job.amount)} Verified`);
-    onChanged();
+  // method: 'upi' | 'cash' (Earnings Report splits UPI vs cash)
+  const setPayment = (status, method) => act(`pay-${status}`, async () => {
+    const r = await api(`/shop/jobs/${job._id}/payment`, { method: 'PATCH', auth: 'shop', body: method ? { status, method } : { status } });
+    if (status === 'verified') toast.success(`${inr(job.amount)} ${method === 'cash' ? 'Cash Received' : 'Payment Verified'}`);
+    onChanged(r?.job); // Bug #14: card updates at once, no Refresh needed
   });
   const [amtEdit, setAmtEdit] = useState(null); // null = closed, string = typing
+  const [svcOpen, setSvcOpen] = useState(false);
   const saveAmount = (value) => act('amount', async () => {
     const amount = value === null ? null : Number(value);
     if (amount !== null && (!Number.isFinite(amount) || amount < 0)) throw new Error('Enter A Valid Amount');
     const r = await api(`/shop/jobs/${job._id}/amount`, { method: 'PATCH', auth: 'shop', body: { amount } });
     setAmtEdit(null);
     toast.success(amount === null ? 'Back To Rate Card Price' : `Amount Set To ${inr(r.job.amount)} · Customer Sees It Live`);
-    onChanged();
+    onChanged(r?.job); // Bug #13: show the new amount at once, no Refresh needed
   });
 
   return (
@@ -462,13 +521,13 @@ const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onE
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-bold">{job.customerName || 'Walk-In Customer'}</h3>
-            <StatusBadge status={job.status} />
+            {' '}<StatusBadge status={job.status} />{' '}
             {job.origin === 'shop' && <span className="chip bg-violet-50 text-violet-700">Walk-In Upload</span>}
             {live ? <Countdown to={job.expiresAt} /> : null}
             {live && idJob && <span className="chip bg-emerald-50 text-emerald-700" title="Files Delete Themselves When The Timer Ends. Mark Done To Delete Now."><ShieldCheck size={12} /> ID Data · Auto Delete</span>}
           </div>
           <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-soft">
-            <span>{timeAgo(job.createdAt)}</span>
+            <span>{timeAgo(job.createdAt)}</span>{' '}
             {job.customerPhone && <a href={`tel:${job.customerPhone}`} className="flex items-center gap-1 hover:text-brand-700"><Phone size={12} /> {job.customerPhone}</a>}
             <span>{job.files.length} File{job.files.length > 1 ? 's' : ''} · Keep {job.retentionHours >= 24 ? '1 Day' : job.retentionHours < 1 ? `${Math.round(job.retentionHours * 60)} Min` : `${job.retentionHours} Hr`}</span>
           </div>
@@ -487,16 +546,29 @@ const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onE
           )}
           {amtEdit === null && (job.amount !== null && job.amount !== undefined) && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <span className="chip bg-slate-900 text-white"><IndianRupee size={12} />{inr(job.amount).replace('₹', '')}{job.pricePartial ? ' + Word At Shop' : ''}{job.amountManual ? ' · Manual' : ''}</span>
+              <span className="chip bg-slate-900 text-white"><IndianRupee size={12} />{inr(job.amount).replace('₹', '')}{job.pricePartial ? ' + At Shop' : ''}{job.amountManual ? ' · Manual' : ''}</span>
               {pay.status !== 'verified' && <button type="button" className="chip bg-white text-ink-soft ring-1 ring-slate-200 hover:bg-slate-50" onClick={() => setAmtEdit(String(job.amount ?? ''))}><Pencil size={11} /> Change Amount</button>}
               <StatusBadge status={pay.status} label={PAYMENT_LABELS[pay.status]} />
               {pay.utr && <span className="chip bg-white font-mono text-ink-soft ring-1 ring-slate-200">UTR {pay.utr}</span>}
               {pay.hasScreenshot && <button type="button" className="chip bg-white text-brand-700 ring-1 ring-brand-200 hover:bg-brand-50" onClick={() => onShot(job)}><Receipt size={12} /> Screenshot</button>}
-              {pay.status !== 'verified' && job.amount > 0 && (
-                <button type="button" className="btn-sm btn-soft" onClick={() => setPayment('verified')} disabled={!!busy}>
-                  <BadgeCheck size={13} /> {pay.status === 'claimed' ? 'Verify Payment' : 'Mark Paid'}
+              {pay.status === 'claimed' && job.amount > 0 && (
+                <button type="button" className="btn-sm btn-soft" onClick={() => setPayment('verified', 'upi')} disabled={!!busy}>
+                  <BadgeCheck size={13} /> Verify Payment
                 </button>
               )}
+              {pay.status !== 'verified' && job.amount > 0 && (
+                <>
+                  <button type="button" title="Customer Paid In Cash" className="btn-sm btn-soft" onClick={() => setPayment('verified', 'cash')} disabled={!!busy}>
+                    <Banknote size={13} /> {pay.status === 'claimed' ? 'Got Cash Instead' : 'Paid Cash'}
+                  </button>
+                  {pay.status !== 'claimed' && (
+                    <button type="button" title="Customer Paid By UPI / QR" className="btn-sm btn-soft" onClick={() => setPayment('verified', 'upi')} disabled={!!busy}>
+                      <Smartphone size={13} /> Paid UPI
+                    </button>
+                  )}
+                </>
+              )}
+              {pay.status === 'verified' && pay.method && <span className="chip bg-emerald-50 text-emerald-700">{pay.method === 'upi' ? 'UPI' : 'Cash'}</span>}
               {pay.status === 'verified' && <button type="button" className="btn-sm btn-outline" onClick={() => setPayment('unpaid')} disabled={!!busy}><X size={12} /> Undo</button>}
             </div>
           )}
@@ -523,7 +595,7 @@ const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onE
               <p className="truncate text-sm font-semibold">{f.originalName} <span className="font-normal text-ink-mute">· {bytes(f.size)}{f.pages ? ` · ${f.pages}${f.pagesEstimated ? '~' : ''} Page${f.pages > 1 ? 's' : ''}` : ''}{f.price !== null && f.price !== undefined ? ` · ${inr(f.price)}` : ''}</span></p>
               <div className="mt-1 flex flex-wrap gap-1.5">
                 {optText(f.options).map((t, i) => (
-                  <span key={t} className={`chip ${i === 1 && f.options.color === 'color' ? 'bg-fuchsia-50 text-fuchsia-700' : 'bg-white text-ink-soft ring-1 ring-slate-200'}`}>{t}</span>
+                  <Fragment key={t}><span className={`chip ${i === 1 && f.options.color === 'color' ? 'bg-fuchsia-50 text-fuchsia-700' : 'bg-white text-ink-soft ring-1 ring-slate-200'}`}>{t}</span>{' '}</Fragment>
                 ))}
                 {Object.values(f.printSettings || {}).some((x) => x !== null && x !== undefined) && <span className="chip bg-brand-50 text-brand-700">Custom Format</span>}
               </div>
@@ -542,6 +614,20 @@ const JobCard = memo(function JobCard({ job, shopName, onChanged, onPreview, onE
           </div>
         ))}
       </div>
+      {(job.services?.length > 0 || catalogue.length > 0) && job.status !== 'deleted' && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 px-5 py-2.5">
+          <Layers size={14} className="text-brand-600" />
+          {(job.services || []).map((s) => (
+            <span key={s.key} className="chip bg-amber-50 text-amber-800">{s.name} × {s.qty}{s.price ? ` · ${inr(s.price)}` : ''}</span>
+          ))}
+          {pay.status !== 'verified' && (
+            <button type="button" className="chip bg-white text-ink-soft ring-1 ring-slate-200 hover:bg-slate-50" onClick={() => setSvcOpen(true)}>
+              {job.services?.length ? <><Pencil size={11} /> Edit Services</> : <><Plus size={11} /> Add Service</>}
+            </button>
+          )}
+        </div>
+      )}
+      <ServicesModal open={svcOpen} job={job} catalogue={catalogue} onClose={() => setSvcOpen(false)} onSaved={(j) => { setSvcOpen(false); onChanged(j); }} />
       <div className="flex justify-end gap-2 px-5 py-2.5">
         {job.status === 'printed' && live && <button type="button" className="btn-sm btn-outline" onClick={() => setStatus('pending')}>Move Back To Pending</button>}
         <button type="button" className="btn-sm btn-danger" onClick={del} disabled={!!busy}><Trash2 size={13} /> Delete</button>
@@ -602,6 +688,9 @@ export default function Dashboard() {
   const [tab, setTab] = useState('active');
   const [jobs, setJobs] = useState(null);
   const [stats, setStats] = useState({ today: 0, pending: 0, earningsToday: 0, dueToday: 0, pricingOn: false });
+  // open / closed / busy pill (Shop Timing page); refreshed with every list reload, at most once a minute
+  const [openStatus, setOpenStatus] = useState(null);
+  const statusAt = useRef(0);
   const [qr, setQr] = useState(() => cachedQr(shop?.id));
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [hasMore, setHasMore] = useState(false);
@@ -609,6 +698,7 @@ export default function Dashboard() {
   const [edit, setEdit] = useState({ job: null, file: null });
   const [shot, setShot] = useState(null);
   const [defaults, setDefaults] = useState(PRINT_DEFAULTS);
+  const [catalogue, setCatalogue] = useState([]); // shop's services (lamination, binding...)
   const [printProgress, setPrintProgress] = useState({});
   const seen = useRef(null);
 
@@ -657,11 +747,22 @@ export default function Dashboard() {
         again.current = false;
         // eslint-disable-next-line no-await-in-loop
         await fetchRef.current(); // always the newest tab / page size
+        if (Date.now() - statusAt.current > 30000) {
+          statusAt.current = Date.now();
+          api('/shop/availability', { auth: 'shop' }).then((d) => setOpenStatus(d.status)).catch(() => {});
+        }
       } while (again.current);
       inFlight.current = null;
     })();
     return inFlight.current;
   }, [fetchAll]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A card action that got the updated job back from the API applies it locally first, then reloads list + stats
+  const onJobChanged = useCallback((updated) => {
+    if (updated && updated._id) setJobs((list) => list?.map((j) => (j._id === updated._id ? { ...j, ...updated } : j)));
+    lastLoad.current = 0;
+    return load();
+  }, [load]);
 
   const liveRef = useRef(false);
   const loadRef = useRef(load);
@@ -725,7 +826,7 @@ export default function Dashboard() {
         try { sessionStorage.setItem('dp_shop_qr', JSON.stringify({ shopId: shop?.id, qr: { url: q.url, dataUrl: q.dataUrl } })); } catch { /* full */ }
       }).catch(() => {});
     }
-    api('/shop/settings', { auth: 'shop' }).then((d) => setDefaults(d.printDefaults)).catch(() => {});
+    api('/shop/settings', { auth: 'shop' }).then((d) => { setDefaults(d.printDefaults); setCatalogue(d.pricing?.services || []); }).catch(() => {});
   }, []);
 
   // fromPop = closed by the browser Back button (history entry already gone)
@@ -803,12 +904,13 @@ export default function Dashboard() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-            Print Jobs
+            Print Jobs{' '}
             <span className={`chip text-[11px] ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}>
               <span className={`h-2 w-2 rounded-full ${live ? 'animate-pulse bg-emerald-500' : 'bg-slate-400'}`} /> {live ? 'Live' : 'Connecting…'}
             </span>
           </h1>
           <p className="text-sm text-ink-soft">{live ? 'New Jobs Appear Instantly' : 'Auto Refresh Every 5 Seconds'} · {shop?.name}</p>
+          {openStatus && <Link to="/dashboard/timing" className="mt-1 inline-block" title="Change Open / Close / Busy"><StatusPill status={openStatus} /></Link>}
         </div>
         <div className="flex flex-wrap gap-2">
           {canNotify && <button type="button" className="btn-primary" onClick={turnOnAlerts}><BellRing size={16} /> {isIos() && !isStandalone() ? 'Enable Alerts (Add To Home Screen)' : 'Enable Alerts'}</button>}
@@ -822,7 +924,8 @@ export default function Dashboard() {
         <div className="card p-5">
           <p className="text-xs font-semibold uppercase text-ink-mute">Today's Earnings</p>
           <p className="mt-1 font-display text-3xl font-extrabold text-emerald-600">{inr(stats.earningsToday)}</p>
-          <p className="text-xs text-ink-mute">{stats.pricingOn ? `${inr(stats.dueToday)} Not Verified Yet` : <Link to="/dashboard/settings" className="font-semibold text-brand-700">Set Your Rates →</Link>}</p>
+          <p className="text-xs text-ink-mute">{stats.pricingOn ? (stats.dueToday > 0 ? `${inr(stats.dueToday)} Not Verified Yet` : 'All Payments Verified') : <Link to="/dashboard/settings" className="font-semibold text-brand-700">Set Your Rates →</Link>}</p>
+          {stats.pricingOn && <Link to="/dashboard/reports" className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-brand-700"><BarChart3 size={12} /> Earnings Report →</Link>}
         </div>
         <Link to="/dashboard/qr" className="card flex items-center gap-4 p-4 transition hover:shadow-lift">
           {qr ? <img src={qr.dataUrl} alt="Shop QR" className="h-16 w-16 rounded-lg" /> : <QrCode size={48} className="text-brand-200" />}
@@ -845,7 +948,7 @@ export default function Dashboard() {
         )}
         <AnimatePresence>
           {jobs?.map((j) => (
-            <JobCard key={j._id} job={j} shopName={shop?.name} onChanged={load} onDownload={downloadFile} printedFiles={printProgress[j._id]} onFilePrinted={recordPrintedFile} onPrintProgressClear={clearPrintProgress}
+            <JobCard key={j._id} job={j} shopName={shop?.name} catalogue={catalogue} onChanged={onJobChanged} onDownload={downloadFile} printedFiles={printProgress[j._id]} onFilePrinted={recordPrintedFile} onPrintProgressClear={clearPrintProgress}
               onPreview={openPreview}
               onEdit={openEdit} onShot={setShot} />
           ))}

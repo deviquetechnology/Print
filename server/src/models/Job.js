@@ -61,6 +61,19 @@ const jobSchema = new mongoose.Schema(
     amount: { type: Number, default: null }, // INR total of priced files (null = pricing off)
     pricePartial: { type: Boolean, default: false }, // some file (e.g. .doc) priced at shop
     amountManual: { type: Boolean, default: false }, // true = shopkeeper typed the final amount by hand
+    // Extra services from the shop's catalogue (lamination, binding, spiral, photo prints, passport photos...)
+    services: {
+      type: [{
+        _id: false,
+        key: String,
+        name: String,
+        unit: String,
+        qty: { type: Number, min: 1, max: 500 },
+        unitPrice: Number, // rate when added (server side)
+        price: Number, // qty x unitPrice
+      }],
+      default: [],
+    },
     payment: {
       // none = nothing to pay / pricing off, unpaid, claimed = customer says paid (UTR), verified = shop checked, at_shop = will pay at counter
       status: { type: String, enum: ['none', 'unpaid', 'claimed', 'verified', 'at_shop'], default: 'none', index: true },
@@ -68,6 +81,8 @@ const jobSchema = new mongoose.Schema(
       screenshot: { publicId: String, storageProvider: String, filePath: String, resourceType: String, deliveryType: String, format: String, mimeType: String },
       claimedAt: Date,
       verifiedAt: Date,
+      // how the shop got the money when it verified: upi | cash (null = not paid yet / old job)
+      method: { type: String, enum: ['upi', 'cash', null], default: null },
     },
     printedAt: Date,
     doneAt: Date,
@@ -88,5 +103,11 @@ jobSchema.index({ expiresAt: 1, filesDeleted: 1 }); // cleanup cron
 jobSchema.methods.isDownloadable = function isDownloadable(now = new Date()) {
   return !this.filesDeleted && this.expiresAt > now && !['expired', 'deleted'].includes(this.status);
 };
+
+// Earnings report: every saved job is copied into a small ledger line (EarningEntry) that outlives the job purge.
+// Lazy require avoids a load cycle (services/earnings needs this model).
+jobSchema.post('save', (doc) => {
+  require('../services/earnings').syncJob(doc).catch((e) => console.error('[earnings] sync failed', e.message));
+});
 
 module.exports = mongoose.model('Job', jobSchema);

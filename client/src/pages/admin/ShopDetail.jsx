@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { ArrowLeft, ExternalLink, Minus, Plus, Trash2, AlertTriangle } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Minus, Plus, Trash2, AlertTriangle, PhoneCall } from 'lucide-react';
 import Modal from '../../components/Modal';
 import { api } from '../../lib/api';
 import { dateOnly, dateTime, inr } from '../../lib/format';
@@ -9,6 +9,7 @@ import StatusBadge from '../../components/StatusBadge';
 import Spinner from '../../components/Spinner';
 import { PageHead, shopStatusDialog } from './ui';
 import { confirmDialog } from '../../lib/dialog';
+import { CallButtons, LogCallModal, OUTCOMES } from './healthUi';
 
 export default function ShopDetail() {
   const { id } = useParams();
@@ -19,6 +20,7 @@ export default function ShopDetail() {
   const [del, setDel] = useState(false);
   const [confirmText, setConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const [logging, setLogging] = useState(false);
   const navigate = useNavigate();
   const load = useCallback(() => api(`/admin/shops/${id}`, { auth: 'admin' }).then(setD).catch((e) => toast.error(e.message)), [id]);
   useEffect(() => { load(); api('/admin/plans', { auth: 'admin' }).then((r) => setPlans(r.plans)); }, [load]);
@@ -49,6 +51,7 @@ export default function ShopDetail() {
     if (body) run(() => api(`/admin/shops/${id}/status`, { method: 'PATCH', auth: 'admin', body }), body.status === 'suspended' ? 'Shop Suspended' : 'Shop Activated');
   };
   const webUrl = `${window.location.origin}/s/${s.slug}`;
+  const idle = s.lastJobAt ? Math.floor((Date.now() - new Date(s.lastJobAt)) / 86400000) : null;
 
   return (
     <div className="mx-auto max-w-6xl">
@@ -111,6 +114,26 @@ export default function ShopDetail() {
             <tbody className="divide-y divide-slate-100">{d.payments.map((p) => <tr key={p._id}><td className="py-2">{dateOnly(p.createdAt)}</td><td className="uppercase">{p.method}</td><td>{inr(p.amount)}</td><td><StatusBadge status={p.status} /></td></tr>)}</tbody></table>
         </div>
       </div>
+
+      <div className="card mt-6 p-5">
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="font-bold">Health & Follow-Up</h2>
+            <p className={`text-sm ${idle === null || idle >= 7 ? 'font-semibold text-red-600' : 'text-ink-soft'}`}>
+              {idle === null ? 'No Print Job Yet' : `Last Print Job ${idle === 0 ? 'Today' : `${idle} Day${idle === 1 ? '' : 's'} Ago`} (${dateTime(s.lastJobAt)})`} · {s.jobsLifetime || 0} Jobs Counted
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <CallButtons phone={s.phone || s.owner?.phone} ownerName={s.owner?.name} shopName={s.name} />
+            <button type="button" className="btn-primary" onClick={() => setLogging(true)}><PhoneCall size={15} /> Log Call</button>
+          </div>
+        </div>
+        {s.followUpLog?.length > 0 ? (
+          <table className="w-full text-sm"><thead><tr className="table-head"><th className="py-2">When</th><th>Outcome</th><th>Note</th><th>By</th></tr></thead>
+            <tbody className="divide-y divide-slate-100">{s.followUpLog.map((c, i) => <tr key={i}><td className="whitespace-nowrap py-2">{dateTime(c.at)}</td><td>{OUTCOMES[c.outcome] || c.outcome}</td><td className="text-ink-soft">{c.note || '—'}</td><td>{c.byName}</td></tr>)}</tbody></table>
+        ) : <p className="text-sm text-ink-mute">No Calls Logged Yet.</p>}
+      </div>
+      <LogCallModal shop={logging ? s : null} onClose={() => setLogging(false)} onSaved={() => { setLogging(false); load(); }} />
 
       <div className="card mt-6 flex flex-wrap items-center justify-between gap-4 border-red-100 p-5">
         <div>

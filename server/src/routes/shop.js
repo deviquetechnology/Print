@@ -1,4 +1,5 @@
 const express = require('express');
+const { touchShopActivity } = require('../services/shopHealth');
 const QRCode = require('qrcode');
 const S = require('./schemas');
 const { validate } = require('../utils/validate');
@@ -71,13 +72,16 @@ const settingsView = (shop) => {
   return {
     pricing: { ...p, upiQr: p.upiQr?.publicId ? { url: p.upiQr.url } : null, configured: P.pricingConfigured(p) },
     printDefaults: P.effectivePrint(shop.printDefaults, null),
+    // Bug #11: walk-in page uses the same limits as the customer QR page
+    limits: { maxFileMb: env.maxFileMb, maxFiles: env.maxFilesPerJob },
   };
 };
 
 router.get('/settings', asyncHandler(async (req, res) => res.json(settingsView(req.shop))));
 
 router.put('/pricing', requireNotSuspended, validate(S.shopPricing), asyncHandler(async (req, res) => {
-  const { rates, payMethods, ...rest } = req.body;
+  const { rates, payMethods, services, ...rest } = req.body;
+  if (services) req.shop.set('pricing.services', services.map((x) => ({ ...x, price: Math.round(x.price * 100) / 100 })));
   Object.entries(rest).forEach(([k, v]) => req.shop.set(`pricing.${k}`, v));
   if (payMethods) Object.entries(payMethods).forEach(([k, v]) => req.shop.set(`pricing.payMethods.${k}`, v));
   if (rates) {
@@ -114,6 +118,45 @@ router.put('/print-defaults', requireNotSuspended, validate(S.printSettings.part
   Object.entries(req.body).forEach(([k, v]) => req.shop.set(`printDefaults.${k}`, v));
   await req.shop.save();
   res.json(settingsView(req.shop));
+}));
+
+// ---- Shop open / closed / busy + wait time (customer QR page shows it) ----
+const { computeStatus } = require('../services/openStatus');
+const availabilityView = async (shop) => {
+  const pending = await Job.countDocuments({ shop: shop._id, status: 'pending', expiresAt: { $gt: new Date() } });
+  const a = shop.availability?.toObject ? shop.availability.toObject() : (shop.availability || {});
+  return { settings: a, status: computeStatus(shop, pending) };
+};
+router.get('/availability', asyncHandler(async (req, res) => res.json(await availabilityView(req.shop))));
+router.put('/availability', requireNotSuspended, validate(S.shopAvailability), asyncHandler(async (req, res) => {
+  const { manual, manualMinutes, show, hours, ...rest } = req.body;
+  if (manual !== undefined) {
+    req.shop.set('availability.manual', manual);
+    req.shop.set('availability.manualUntil', manual !== 'auto' && manualMinutes ? addHours(new Date(), manualMinutes / 60) : null);
+  }
+  if (hours) req.shop.set('availability.hours', hours);
+  if (show) Object.entries(show).forEach(([k, v]) => req.shop.set(`availability.show.${k}`, v));
+  Object.entries(rest).forEach(([k, v]) => req.shop.set(`availability.${k}`, v));
+  await req.shop.save();
+  const view = await availabilityView(req.shop);
+  emitToShop(req.shop._id, 'shop:availability', { status: view.status }); // other open dashboards update
+  res.json(view);
+}));
+
+// ---- Earnings Report (daily / monthly, PDF / Excel). Works with an expired plan too: it is the shop's own data. ----
+const earnings = require('../services/earnings');
+router.get('/reports/earnings', requireNotSuspended, validate(S.earningsReport, 'query'), asyncHandler(async (req, res) => {
+  const q = req.validatedQuery;
+  res.json(await earnings.buildReport(req.shop._id, { ...q, withJobs: req.query.jobs === '1' }));
+}));
+router.get('/reports/earnings/export.:format(xlsx|pdf)', requireNotSuspended, validate(S.earningsReport, 'query'), asyncHandler(async (req, res) => {
+  const r = await earnings.buildReport(req.shop._id, { ...req.validatedQuery, withJobs: true });
+  const isPdf = req.params.format === 'pdf';
+  const buf = isPdf ? await earnings.buildPdf(req.shop, r) : await earnings.buildXlsx(req.shop, r);
+  res.setHeader('Content-Type', isPdf ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${earnings.fileBase(req.shop, r)}.${req.params.format}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(Buffer.from(buf));
 }));
 
 // ---- everything below needs an active subscription ----
@@ -159,20 +202,23 @@ router.post('/jobs/manual', cleanupTemp, jobUpload.array('files', env.maxFilesPe
   const retention = env.fileRetentionMinutes / 60; // walk-in files: same 15 minute auto delete
   const tokenDate = istDateString(now);
   const accessKey = crypto.randomBytes(16).toString('hex');
-  const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing);
+  // walk-in: the shopkeeper may also add services that are hidden from customers
+  const services = P.buildServices(P.parseServicesField(req.body.services), req.shop.pricing, { allowInactive: true });
+  const { amount, partial } = P.priceFiles(uploaded, req.shop.pricing, services);
   let job;
   try {
     const token = await Counter.next(`token:${req.shop._id}:${tokenDate}`, addDays(now, 3));
     job = await Job.create({
       shop: req.shop._id, token, tokenDate, accessKey, origin: 'shop',
       customerName: req.body.customerName || 'Walk-In Customer', customerPhone: req.body.customerPhone || '', note: req.body.note || '',
-      files: uploaded, amount, pricePartial: partial, payment: { status: amount > 0 ? 'unpaid' : 'none' },
+      files: uploaded, services, amount, pricePartial: partial, payment: { status: amount > 0 ? 'unpaid' : 'none' },
       retentionHours: retention, expiresAt: addHours(now, retention), purgeAt: addDays(addHours(now, retention), env.jobRecordRetentionDays),
     });
   } catch (error) {
     await Promise.allSettled(uploaded.map((file) => storage.destroy(file)));
     throw error;
   }
+  touchShopActivity(req.shop._id, 'shop', job.createdAt); // shop health (admin churn list)
   emitToShop(req.shop._id, 'job:new', { jobId: String(job._id), token: job.token, files: job.files.length, customerName: job.customerName, amount: job.amount ?? null, createdAt: job.createdAt });
   push.pushToShop(req.shop._id, { title: `Walk-In Job #${job.token}`, body: `${job.files.length} File${job.files.length === 1 ? '' : 's'}`, url: '/dashboard', tag: `new-${job._id}`, sound: true });
   res.status(201).json({ job: jobView(job, req.shop) });
@@ -191,7 +237,7 @@ const jobView = (j, shop) => {
     print: P.effectivePrint(shop?.printDefaults, f.printSettings), // what will actually be used
   }));
   const pay = o.payment || {};
-  o.payment = { status: pay.status || 'none', utr: pay.utr || null, hasScreenshot: !!pay.screenshot?.publicId, claimedAt: pay.claimedAt, verifiedAt: pay.verifiedAt };
+  o.payment = { status: pay.status || 'none', utr: pay.utr || null, hasScreenshot: !!pay.screenshot?.publicId, claimedAt: pay.claimedAt, verifiedAt: pay.verifiedAt, method: pay.method || null };
   return o;
 };
 
@@ -271,7 +317,7 @@ router.patch('/jobs/:id/files/:fileId', validate(S.jobFileEdit), asyncHandler(as
   }
   if (printSettings) Object.entries(printSettings).forEach(([k, v]) => { file.printSettings[k] = v === undefined ? null : v; });
   const before = job.amount;
-  const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+  const { amount, partial } = P.priceFiles(job.files, req.shop.pricing, job.services);
   if (!job.amountManual) { // a hand-typed final amount is kept
     job.amount = amount;
     job.pricePartial = partial;
@@ -279,6 +325,36 @@ router.patch('/jobs/:id/files/:fileId', validate(S.jobFileEdit), asyncHandler(as
   if (job.amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
   if (!(job.amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
   job.markModified('files');
+  await job.save();
+  if (before !== job.amount) jobChanged(job, 'price');
+  res.json({ job: jobView(job, req.shop), priceChanged: before !== job.amount });
+}));
+
+// Shopkeeper adds / changes / removes extra services on a job (lamination, binding...). Price recalculated on the server.
+router.put('/jobs/:id/services', validate(S.jobServices), asyncHandler(async (req, res) => {
+  const job = await getJob(req);
+  if (['deleted'].includes(job.status)) throw new HttpError(410, 'Job Was Deleted', 'EXPIRED');
+  if (job.payment.status === 'verified') throw new HttpError(409, 'Payment Already Verified. Undo It First.', 'ALREADY_VERIFIED');
+  const wanted = req.body.services.filter((x) => x.qty > 0);
+  const old = new Map((job.services || []).map((x) => [x.key, x]));
+  const fresh = new Map(P.buildServices(wanted, req.shop.pricing, { allowInactive: true }).map((x) => [x.key, x]));
+  // keep a line the shop no longer offers (or its old rate) as long as it is still asked for
+  job.services = wanted.map(({ key, qty }) => {
+    const base = fresh.get(key) || old.get(key);
+    if (!base) throw new HttpError(400, 'Service Not Found In Your Rate Card', 'BAD_SERVICE');
+    const keepRate = old.get(key)?.unitPrice;
+    const unitPrice = keepRate !== undefined && keepRate !== null ? keepRate : base.unitPrice;
+    return { key, name: base.name, unit: base.unit, qty: Math.min(500, qty), unitPrice, price: Math.round(qty * unitPrice * 100) / 100 };
+  });
+  const before = job.amount;
+  if (!job.amountManual) {
+    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing, job.services);
+    job.amount = amount;
+    job.pricePartial = partial;
+  }
+  if (job.amount > 0 && job.payment.status === 'none') job.payment.status = 'unpaid';
+  if (!(job.amount > 0) && job.payment.status === 'unpaid') job.payment.status = 'none';
+  job.markModified('services');
   await job.save();
   if (before !== job.amount) jobChanged(job, 'price');
   res.json({ job: jobView(job, req.shop), priceChanged: before !== job.amount });
@@ -302,7 +378,7 @@ router.delete('/jobs/:id/files/:fileId', asyncHandler(async (req, res) => {
   await storage.destroy(file);
   job.files.pull(file._id);
   if (!job.amountManual) {
-    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing, job.services);
     job.amount = amount;
     job.pricePartial = partial;
   }
@@ -320,6 +396,8 @@ router.patch('/jobs/:id/payment', validate(S.jobPaymentStatus), asyncHandler(asy
   if (!(job.amount > 0) && req.body.status !== 'unpaid') throw new HttpError(400, 'This Job Has No Price', 'NO_AMOUNT');
   job.payment.status = req.body.status;
   job.payment.verifiedAt = req.body.status === 'verified' ? new Date() : undefined;
+  // UPI vs cash for the earnings report. No choice sent: a UTR from the customer means UPI, else cash at the counter.
+  job.payment.method = req.body.status === 'verified' ? (req.body.method || (job.payment.utr ? 'upi' : 'cash')) : null;
   await job.save();
   jobChanged(job, 'payment');
   res.json({ job: jobView(job, req.shop) });
@@ -330,7 +408,7 @@ router.patch('/jobs/:id/amount', validate(S.jobAmount), asyncHandler(async (req,
   const job = await getJob(req);
   if (job.payment.status === 'verified') throw new HttpError(409, 'Payment Already Verified. Undo It First.', 'ALREADY_VERIFIED');
   if (req.body.amount === null) {
-    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing);
+    const { amount, partial } = P.priceFiles(job.files, req.shop.pricing, job.services);
     job.amount = amount;
     job.pricePartial = partial;
     job.amountManual = false;
@@ -387,34 +465,20 @@ router.get('/jobs/:id/files/:fileId', asyncHandler(async (req, res) => {
 
 // Word / ODT / RTF -> PDF with LibreOffice, so the shop can print Word files from the browser.
 // Needs LibreOffice on the server (see server/Dockerfile). Answers 501 when it is not installed.
-const { execFile } = require('child_process');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
-const SOFFICE = process.env.SOFFICE_PATH || 'soffice';
-let convertQueue = Promise.resolve(); // one conversion at a time keeps memory low on small servers
+const { convertBuffer } = require('../services/wordToPdf');
 router.get('/jobs/:id/files/:fileId/pdf', asyncHandler(async (req, res) => {
   const job = await getJob(req);
   if (!job.isDownloadable()) throw new HttpError(410, 'File Has Expired And Was Deleted', 'EXPIRED');
   const file = job.files.id(req.params.fileId);
   if (!file) throw new HttpError(404, 'File Not Found', 'NOT_FOUND');
   if (!/\.(docx?|odt|rtf)$/i.test(file.originalName)) throw new HttpError(400, 'Only Word Files Can Be Converted', 'BAD_TYPE');
-  const run = async () => {
-    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'dp-word-'));
-    try {
-      const ext = path.extname(file.originalName).toLowerCase();
-      const input = path.join(dir, `in${ext}`);
-      const stream = await storage.download(file);
-      await new Promise((ok, bad) => stream.pipe(fs.createWriteStream(input)).on('finish', ok).on('error', bad));
-      await new Promise((ok, bad) => execFile(SOFFICE, ['--headless', '--norestore', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', 'pdf', '--outdir', dir, input],
-        { timeout: 60000 }, (e) => (e ? bad(e) : ok())));
-      return await fs.promises.readFile(path.join(dir, 'in.pdf'));
-    } finally {
-      fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
-    }
-  };
-  const p = convertQueue.then(run, run);
-  convertQueue = p.catch(() => {});
+  const p = (async () => {
+    const stream = await storage.download(file);
+    const chunks = [];
+    for await (const c of stream) chunks.push(c);
+    const ext = (/\.[a-z]+$/i.exec(file.originalName) || ['.docx'])[0].toLowerCase();
+    return convertBuffer(Buffer.concat(chunks), ext);
+  })();
   let pdf;
   try { pdf = await p; } catch (e) {
     if (e.code === 'ENOENT') throw new HttpError(501, 'Word To PDF Is Not Set Up On This Server', 'NO_CONVERTER');

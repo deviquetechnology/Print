@@ -22,7 +22,9 @@
     "burst": "node scripts/burst-test.js",
     "burst:arm": "MONGOMS_DISTRO=ubuntu-22.04 MONGOMS_VERSION=7.0.14 node scripts/burst-test.js",
     "vapid": "node -e \"const k=require('web-push').generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey+'\\nVAPID_PRIVATE_KEY='+k.privateKey)\"",
-    "feature:arm": "MONGOMS_DISTRO=ubuntu-22.04 MONGOMS_VERSION=7.0.14 node scripts/feature-test.js"
+    "feature:arm": "MONGOMS_DISTRO=ubuntu-22.04 MONGOMS_VERSION=7.0.14 node scripts/feature-test.js",
+    "report:arm": "MONGOMS_DISTRO=ubuntu-22.04 MONGOMS_VERSION=7.0.14 node scripts/report-test.js",
+    "report": "node scripts/report-test.js"
   },
   "dependencies": {
     "@imagekit/nodejs": "^7.15.0",
@@ -31,6 +33,7 @@
     "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
+    "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "express-rate-limit": "^7.5.0",
     "helmet": "^8.0.0",

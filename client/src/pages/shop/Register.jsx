@@ -215,7 +215,7 @@ export default function Register() {
           <div><label className="label">Address</label><input className="input" value={f.address} onChange={set('address')} /></div>
         </div>
         <div><label className="label">Email</label><input type="email" required className="input" value={f.email} onChange={set('email')} autoComplete="email" /></div>
-        <div><label className="label">Password</label><PasswordInput required minLength={8} value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Min 8, Letters + Numbers" /></div>
+        <div><label className="label">Password</label><PasswordInput required minLength={10} pattern="(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,72}" title="Min 10 Characters With A Letter, A Number And A Symbol" value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Min 10, Letter + Number + Symbol" /></div>
         <Captcha ref={capRef} onChange={setCap} />
         <AgreementCheckbox agreements={terms.list} checked={agreed} onChange={(v) => { setAgreed(v); setError(''); }} disabled={busy} />
         {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}

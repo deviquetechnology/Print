@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
-import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X, MessageCircle, FileCheck2, MonitorSmartphone } from 'lucide-react';
+import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X, MessageCircle, FileCheck2, MonitorSmartphone, HeartPulse } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import toast from 'react-hot-toast';
@@ -12,6 +12,7 @@ import { confirmDialog } from '../lib/dialog';
 const NAV = [
   ['/admin', BarChart3, 'Dashboard', true],
   ['/admin/shops', Store, 'Shops'],
+  ['/admin/health', HeartPulse, 'Shop Health'],
   ['/admin/plans', Layers, 'Plans'],
   ['/admin/coupons', TicketPercent, 'Coupons'],
   ['/admin/codes', KeyRound, 'Activation Codes'],
@@ -27,6 +28,7 @@ export default function AdminLayout() {
   const nav = useNavigate();
   const [me, setMe] = useState(undefined);
   const [pending, setPending] = useState(0);
+  const [toCall, setToCall] = useState(0);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -43,7 +45,7 @@ export default function AdminLayout() {
   useEffect(() => {
     if (!me) return undefined;
     // pending-payments badge; the Stats page shares the same request (see lib/adminStats)
-    const tick = (fresh) => adminStats(fresh).then((s) => setPending(s.pendingPayments)).catch(() => {});
+    const tick = (fresh) => adminStats(fresh).then((s) => { setPending(s.pendingPayments); setToCall(s.inactive7 || 0); }).catch(() => {});
     tick();
     const t = setInterval(() => { if (!document.hidden) tick(true); }, 60000); // socket below pushes new payments at once
     // live: new manual UPI payment from a shop (socket.io loads after the first render, one shared connection)
@@ -78,6 +80,7 @@ export default function AdminLayout() {
             className={({ isActive }) => `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${isActive ? 'bg-brand-600 text-white' : 'text-ink-soft hover:bg-slate-50'}`}>
             <Icon size={17} /> <span className="flex-1">{label}</span>
             {to === '/admin/payments' && pending > 0 && <span className="rounded-full bg-amber-400 px-2 text-xs font-bold text-white">{pending}</span>}
+            {to === '/admin/health' && toCall > 0 && <span className="rounded-full bg-red-500 px-2 text-xs font-bold text-white" title="Shops To Call">{toCall}</span>}
           </NavLink>
         ))}
       </nav>

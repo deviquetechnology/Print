@@ -2,14 +2,68 @@ import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import toast from 'react-hot-toast';
-import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode, Eye, Download } from 'lucide-react';
+import { BellRing, Printer, FileText, Image as ImageIcon, FileType2, Plus, Trash2, Store, Clock, CheckCircle2, AlertTriangle, Copy, MapPin, Minus, UploadCloud, IndianRupee, Smartphone, BadgeCheck, Wallet, QrCode, Eye, Download, Sparkles } from 'lucide-react';
 import { api, API_BASE, assetUrl, newIdempotencyKey } from '../lib/api';
 import { browserNotify, ding } from '../lib/notify';
 import { enablePush, isIos, isStandalone } from '../lib/push';
 import { bytes, fileKind, inr } from '../lib/format';
-import { countFilePages, pagesInRange, rateFor, round2, upiApps } from '../lib/pricing';
+import { countFilePages, pagesInRange, rateFor, round2, upiApps, servicesTotal } from '../lib/pricing';
 import Spinner from '../components/Spinner';
 import Modal from '../components/Modal';
+
+/** Open / Closed / Busy + "~10 Min Wait" + timing. Shows only what the shop turned ON. */
+function ShopOpenCard({ a }) {
+  const [week, setWeek] = useState(false);
+  if (!a) return null;
+  const s = a.show || {};
+  const parts = [];
+  if (s.status || !a.open) parts.push('status');
+  if (a.waitLabel) parts.push('wait');
+  if (a.week) parts.push('week');
+  if (!parts.length && !a.note) return null;
+  const tone = !a.open ? 'bg-red-50 text-red-700 ring-red-100' : a.busy ? 'bg-amber-50 text-amber-800 ring-amber-100' : 'bg-emerald-50 text-emerald-700 ring-emerald-100';
+  return (
+    <div className="card p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {(s.status || !a.open) && (
+          <span className={`chip ring-1 ${tone}`}>
+            <span className={`h-2 w-2 rounded-full ${!a.open ? 'bg-red-500' : a.busy ? 'animate-pulse bg-amber-500' : 'animate-pulse bg-emerald-500'}`} />
+            {!a.open ? 'Closed Now' : a.busy ? 'Open · Busy' : 'Open Now'}
+          </span>
+        )}
+        {a.open && !s.status && a.busy && <span className="chip bg-amber-50 text-amber-800 ring-1 ring-amber-100">Busy</span>}
+        {a.waitLabel && <span className="chip bg-brand-50 text-brand-700"><Clock size={12} /> {a.waitLabel}</span>}
+      </div>
+      {s.status && a.open && a.closesLabel && <p className="mt-2 text-xs text-ink-soft">Closes {a.closesLabel}</p>}
+      {!a.open && a.opensLabel && <p className="mt-2 text-xs text-ink-soft">Opens {a.opensLabel}</p>}
+      {s.status && a.open && !a.closesLabel && a.today && !a.week && <p className="mt-2 text-xs text-ink-soft">Today: {a.today}</p>}
+      {a.note && <p className="mt-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-ink-soft">{a.note}</p>}
+      {a.week && (
+        <>
+          <button type="button" className="mt-2 text-xs font-semibold text-brand-700" onClick={() => setWeek((v) => !v)}>{week ? 'Hide Timing' : 'Shop Timing'} ›</button>
+          {week && (
+            <div className="mt-2 divide-y divide-slate-100 text-xs">
+              {a.week.map((d) => (
+                <div key={d.day} className={`flex justify-between py-1.5 ${d.today ? 'font-bold text-ink' : 'text-ink-soft'}`}>
+                  <span>{d.day}{d.today ? ' (Today)' : ''}</span><span className={d.label === 'Closed' ? 'text-red-600' : ''}>{d.label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Bug #33: address + city without repeating the city ("Yamuna Nagar, HR, Yamuna Nagar") */
+function shopAddress(shop) {
+  const address = String(shop?.address || '').trim();
+  const city = String(shop?.city || '').trim();
+  if (!city) return address;
+  if (!address) return city;
+  return address.toLowerCase().includes(city.toLowerCase()) ? address : `${address}, ${city}`;
+}
 
 const DEFAULT_OPTS = { copies: 1, color: 'bw', sides: 'single', pageRange: '', paperSize: 'A4' };
 const ACCEPT = '.pdf,.jpg,.jpeg,.png,.webp,.doc,.docx,.txt,application/pdf,image/*,text/plain';
@@ -66,10 +120,43 @@ function FilePreview({ file, onClose }) {
   );
 }
 
+/** Extra services from the shop's rate card (lamination, binding, spiral, photo prints, passport photos...) */
+function ServicesPicker({ services, picked, onChange, showPrice }) {
+  if (!services?.length) return null;
+  const qty = (k) => picked[k] || 0;
+  const setQty = (k, n) => onChange({ ...picked, [k]: Math.max(0, Math.min(500, n)) });
+  return (
+    <div className="card p-5">
+      <h3 className="flex items-center gap-2 font-bold"><Sparkles size={17} className="text-brand-600" /> Extra Services</h3>
+      <p className="mt-0.5 text-xs text-ink-mute">Add What You Need. Tell The Shop Which File In The Note If Needed.</p>
+      <div className="mt-3 divide-y divide-slate-100">
+        {services.map((s) => (
+          <div key={s.key} className="flex items-center justify-between gap-3 py-2.5">
+            <div className="min-w-0">
+              <p className="truncate font-semibold">{s.name}</p>
+              <p className="text-xs text-ink-mute">{showPrice && s.price ? `${inr(s.price)} ` : ''}{s.unit}</p>
+            </div>
+            {qty(s.key) > 0 ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button type="button" className="btn-outline btn-sm !px-2.5" aria-label={`Less ${s.name}`} onClick={() => setQty(s.key, qty(s.key) - 1)}>−</button>
+                <input className="input w-14 py-1.5 text-center" inputMode="numeric" value={qty(s.key)} onChange={(e) => setQty(s.key, parseInt(e.target.value, 10) || 0)} aria-label={`${s.name} Quantity`} />
+                <button type="button" className="btn-outline btn-sm !px-2.5" aria-label={`More ${s.name}`} onClick={() => setQty(s.key, qty(s.key) + 1)}>+</button>
+              </div>
+            ) : (
+              <button type="button" className="btn-soft btn-sm shrink-0" onClick={() => setQty(s.key, 1)}>Add</button>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Live estimate for one file (display only; the server recalculates) */
 function estimate(item, pricing) {
   const info = item.pages;
   if (!pricing?.showPrice || !info || info.loading) return { pages: null, price: null, loading: !!info?.loading };
+  if (pricing.printRates === false) return { pages: null, price: null }; // shop priced only services: page price at shop
   const pages = pagesInRange(info.totalPages, item.options.pageRange);
   if (pages === null) return { pages: null, price: null };
   return { pages, estimated: info.estimated, price: round2(pages * item.options.copies * rateFor(pricing, item.options)), rate: rateFor(pricing, item.options) };
@@ -114,7 +201,7 @@ function FileCard({ item, onChange, onRemove, onPreview, index, pricing }) {
           <div>
             <label className="label">Paper</label>
             <select className="input" value={o.paperSize} onChange={(e) => set({ paperSize: e.target.value })}>
-              {['A4', 'A3', 'A5', 'Letter', 'Legal'].map((s) => <option key={s}>{s}</option>)}
+              {['A4', 'A3', 'Letter', 'Legal'].map((s) => <option key={s}>{s}</option>)}
             </select>
           </div>
         </div>
@@ -409,8 +496,17 @@ function Success({ order, onNew }) {
               <span className="shrink-0 font-semibold text-ink">{b.price === null ? 'At Shop' : inr(b.price)}</span>
             </div>
           ))}
+          {(data.services || []).map((s, i) => (
+            <div key={`s${i}`} className="flex justify-between gap-3 text-ink-soft">
+              <span className="truncate">{s.name} × {s.qty}</span>
+              <span className="shrink-0 font-semibold text-ink">{s.price !== undefined ? inr(s.price) : ''}</span>
+            </div>
+          ))}
           <div className="flex justify-between border-t border-slate-100 pt-1 font-bold"><span>Total</span><span>{inr(data.amount)}{data.pricePartial ? ' +' : ''}</span></div>
         </div>
+      )}
+      {!(data.showPrice && data.breakdown?.length > 0) && data.services?.length > 0 && (
+        <p className="mx-auto mt-4 max-w-xs text-sm text-ink-soft">Extra Services: {data.services.map((s) => `${s.name} × ${s.qty}`).join(', ')}</p>
       )}
       {data.payment?.afterPrint && (
         <div className="mx-auto mt-5 flex max-w-sm items-center gap-3 rounded-2xl bg-slate-50 p-4 text-left ring-1 ring-slate-200">
@@ -432,6 +528,7 @@ export default function UploadPage() {
   const [items, setItems] = useState([]);
   const [previewFile, setPreviewFile] = useState(null);
   const [form, setForm] = useState({ customerName: '', customerPhone: '', note: '', retentionHours: 24 });
+  const [picked, setPicked] = useState({}); // extra services { key: qty }
   const [progress, setProgress] = useState(null);
   const [phase, setPhase] = useState('');
   const sendingRef = useRef(false); // blocks double / triple taps before React re-renders
@@ -442,6 +539,9 @@ export default function UploadPage() {
 
   useEffect(() => {
     api(`/public/shops/${slug}`).then(setInfo).catch((e) => setError(e.status === 404 ? 'Shop Not Found' : e.message));
+    // open / busy / wait can change while the customer is on the page
+    const t = setInterval(() => { if (!document.hidden) api(`/public/shops/${slug}`).then(setInfo).catch(() => {}); }, 60000);
+    return () => clearInterval(t);
   }, [slug]);
 
   const maxMb = info?.limits?.maxFileMb || 25;
@@ -461,11 +561,14 @@ export default function UploadPage() {
     }
     setItems(next);
   };
-  useEffect(() => { if (!sendingRef.current) idemRef.current = null; }, [items]); // files / options changed -> new order
+  useEffect(() => { if (!sendingRef.current) idemRef.current = null; }, [items, picked]); // files / options / services changed -> new order
   // shop chose "payment after print": no price on the upload page, it appears after printing
   const pricing = info?.pricing?.paymentWhen === 'after_print' ? { ...info.pricing, showPrice: false } : info?.pricing;
   const estimates = items.map((it) => estimate(it, pricing));
-  const knownTotal = round2(estimates.reduce((sum, e) => sum + (e.price || 0), 0));
+  const shopServices = info?.pricing?.services || [];
+  const pickedList = shopServices.filter((s) => picked[s.key] > 0).map((s) => ({ key: s.key, qty: picked[s.key], name: s.name, price: s.price }));
+  const svcTotal = servicesTotal(pickedList, shopServices);
+  const knownTotal = round2(estimates.reduce((sum, e) => sum + (e.price || 0), 0) + (pricing?.showPrice ? svcTotal : 0));
   const unknown = estimates.some((e) => e.price === null && !e.loading);
   const counting = estimates.some((e) => e.loading);
 
@@ -479,6 +582,7 @@ export default function UploadPage() {
     const fd = new FormData();
     items.forEach((it) => fd.append('files', it.file));
     fd.append('options', JSON.stringify(items.map((it) => it.options)));
+    fd.append('services', JSON.stringify(pickedList.map(({ key, qty }) => ({ key, qty }))));
     Object.entries(form).forEach(([k, v]) => fd.append(k, String(v)));
     setProgress(0);
     setPhase('Connecting…');
@@ -490,6 +594,7 @@ export default function UploadPage() {
       setOrder(d);
       localStorage.setItem(`dp_order_${slug}`, JSON.stringify(d));
       setItems([]);
+      setPicked({});
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       toast.error(err.message);
@@ -516,17 +621,24 @@ export default function UploadPage() {
           <div className="grid h-12 w-12 place-items-center rounded-2xl bg-white/15"><Store size={24} /></div>
           <div className="min-w-0">
             <h1 className="truncate text-lg font-bold">{info.shop.name}</h1>
-            {(info.shop.address || info.shop.city) && <p className="flex items-center gap-1 truncate text-xs text-brand-100"><MapPin size={12} /> {[info.shop.address, info.shop.city].filter(Boolean).join(', ')}</p>}
+            {(info.shop.address || info.shop.city) && <p className="flex items-start gap-1 text-xs leading-snug text-brand-100 line-clamp-2"><MapPin size={12} aria-hidden="true" className="mt-0.5 shrink-0" /> <span>{shopAddress(info.shop)}</span></p>}
           </div>
         </div>
       </header>
 
       <main className="mx-auto -mt-9 max-w-md space-y-4 px-4">
+        {info.active && !order && <ShopOpenCard a={info.availability} />}
         {!info.active ? (
           <div className="card p-7 text-center">
             <AlertTriangle className="mx-auto text-amber-500" size={44} />
             <h2 className="mt-3 text-xl font-bold">Shop Not Active</h2>
             <p className="mt-1 text-sm text-ink-soft">This Shop Is Not Accepting Online Uploads Right Now. Please Contact The Shop Counter.</p>
+          </div>
+        ) : !order && info.availability && !info.availability.acceptsUploads ? (
+          <div className="card p-7 text-center">
+            <Clock className="mx-auto text-red-500" size={44} />
+            <h2 className="mt-3 text-xl font-bold">Shop Is Closed Now</h2>
+            <p className="mt-1 text-sm text-ink-soft">{info.availability.opensLabel ? `Opens ${info.availability.opensLabel}. ` : ''}Please Upload Your Files When The Shop Is Open.</p>
           </div>
         ) : order ? (
           <Success order={order} onNew={() => { setOrder(null); localStorage.removeItem(`dp_order_${slug}`); }} />
@@ -558,6 +670,8 @@ export default function UploadPage() {
               </button>
             )}
 
+            <ServicesPicker services={shopServices} picked={picked} onChange={setPicked} showPrice={!!pricing?.showPrice} />
+
             {pricing?.showPrice && items.length > 0 && (
               <div className="card p-5">
                 <h3 className="flex items-center gap-2 font-bold"><IndianRupee size={17} className="text-brand-600" /> Price Estimate</h3>
@@ -568,9 +682,15 @@ export default function UploadPage() {
                       <span className="shrink-0 font-semibold">{estimates[i].loading ? '…' : estimates[i].price === null ? 'At Shop' : inr(estimates[i].price)}</span>
                     </div>
                   ))}
+                  {pickedList.map((s) => (
+                    <div key={s.key} className="flex justify-between gap-3">
+                      <span className="truncate text-ink-soft">{s.name} × {s.qty}</span>
+                      <span className="shrink-0 font-semibold">{inr(round2((s.price || 0) * s.qty))}</span>
+                    </div>
+                  ))}
                   <div className="flex justify-between border-t border-slate-100 pt-2 text-base font-extrabold"><span>Total</span><span className="text-brand-700">{inr(knownTotal)}{unknown ? ' +' : ''}</span></div>
                 </div>
-                {unknown && <p className="mt-2 text-xs text-ink-mute">Word File Price Is Confirmed At The Shop.</p>}
+                {unknown && <p className="mt-2 text-xs text-ink-mute">{pricing.printRates === false ? 'Page Price Is Confirmed At The Shop.' : 'Word File Price Is Confirmed At The Shop.'}</p>}
                 <p className="mt-1 text-xs text-ink-mute">Final Price Is Calculated By The Shop System.{pricing.acceptUpi ? ' You Can Pay By UPI After Sending.' : ''}</p>
               </div>
             )}

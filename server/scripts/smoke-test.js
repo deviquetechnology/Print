@@ -155,7 +155,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
     await step('shopkeeper registers (weak password rejected)', async () => {
       expect(await call('POST', '/auth/register', { body: { shopName: 'X', name: 'Ramesh', email: 'a@b.in', password: 'short' } }), 400);
-      const registration = { shopName: 'Sharma Xerox Centre', name: 'Ramesh Sharma', email: 'ramesh@example.com', phone: '+91 98765 43210', password: 'Shop@1234', city: 'Sirsa' };
+      const registration = { shopName: 'Sharma Xerox Centre', name: 'Ramesh Sharma', email: 'ramesh@example.com', phone: '+91 98765 43210', password: 'Shop@12345', city: 'Sirsa' };
       const challenge = expect(await call('POST', '/auth/register', { body: registration }), 202);
       assert.equal(challenge.otpRequired, true);
       assert.match(lastOtp || '', /^\d{6}$/);
@@ -182,12 +182,12 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       // Shopkeeper sessions are intentionally single-device: the second login replaces
       // the OTP-created session, so all following steps must use the current token.
       shopToken = login.token;
-      expect(await call('POST', '/auth/register', { body: { shopName: 'Dup', name: 'Dup', email: 'ramesh@example.com', password: 'Shop@1234' } }), 409);
+      expect(await call('POST', '/auth/register', { body: { shopName: 'Dup', name: 'Dup', email: 'ramesh@example.com', password: 'Shop@12345' } }), 409);
     });
 
     await step('registration OTP blocks repeated incorrect guesses', async () => {
       const email = 'otp-lock@example.com';
-      expect(await call('POST', '/auth/register', { body: { shopName: 'OTP Lock Shop', name: 'OTP Owner', email, password: 'Shop@1234' } }), 202);
+      expect(await call('POST', '/auth/register', { body: { shopName: 'OTP Lock Shop', name: 'OTP Owner', email, password: 'Shop@12345' } }), 202);
       const wrongOtp = String((Number(lastOtp) + 1) % 1000000).padStart(6, '0');
       for (let attempt = 0; attempt < 5; attempt += 1) {
         // eslint-disable-next-line no-await-in-loop
@@ -324,7 +324,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
     });
 
     await step('another shop cannot see this shop\'s jobs', async () => {
-      const d = await registerShop({ shopName: 'Other Shop', name: 'Other', email: 'other@example.com', password: 'Shop@1234' });
+      const d = await registerShop({ shopName: 'Other Shop', name: 'Other', email: 'other@example.com', password: 'Shop@12345' });
       expect(await call('POST', '/billing/redeem', { token: d.token, body: { code: codes[2] } }), 200);
       expect(await call('GET', `/shop/jobs/${jobA.jobId}`, { token: d.token }), 404);
     });
@@ -626,7 +626,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.equal(e.job.files[0].print.fontSize, 14);
       assert.equal(e.job.files[0].print.orientation, 'landscape');
       assert.equal(e.job.files[0].print.margin, 'normal'); // null -> shop default
-      const other = expect(await call('POST', '/auth/login', { body: { email: 'other@example.com', password: 'Shop@1234' } }), 200);
+      const other = expect(await call('POST', '/auth/login', { body: { email: 'other@example.com', password: 'Shop@12345' } }), 200);
       expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: other.token, body: { options: { copies: 1 } } }), 404);
       expect(await call('PATCH', `/shop/jobs/${j._id}/files/${f._id}`, { token: shopToken, body: { options: { copies: 0 } } }), 400);
     });
@@ -658,18 +658,18 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
     let newShop; let newShopToken;
     await step('superadmin Add Shop manually with a plan (owner can log in); duplicate email blocked', async () => {
       const yearly = (expect(await call('GET', '/admin/plans', { token: admin }), 200)).plans.find((p) => p.name === 'Yearly');
-      expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Ravi', shopName: 'Ravi Photostat', email: 'ramesh@example.com', password: 'Shop@1234' } }), 409);
+      expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Ravi', shopName: 'Ravi Photostat', email: 'ramesh@example.com', password: 'Shop@12345' } }), 409);
       expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Ravi', shopName: 'Ravi Photostat', email: 'ravi@example.com', password: 'weak' } }), 400);
       const d = expect(await call('POST', '/admin/shops', { token: admin, body: {
-        ownerName: 'Ravi Kumar', shopName: 'Ravi Photostat', email: 'ravi@example.com', phone: '9876501234', password: 'Shop@1234', city: 'Hisar', planId: yearly._id,
+        ownerName: 'Ravi Kumar', shopName: 'Ravi Photostat', email: 'ravi@example.com', phone: '9876501234', password: 'Shop@12345', city: 'Hisar', planId: yearly._id,
       } }), 201);
       newShop = d.shop;
       assert.equal(newShop.slug, 'ravi-photostat');
       assert.equal(newShop.subscription.active, true);
       assert.equal(days(newShop.subscription.endsAt), 365);
-      const l = expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@1234', role: 'shopkeeper' } }), 200);
+      const l = expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@12345', role: 'shopkeeper' } }), 200);
       newShopToken = l.token;
-      const noPlan = expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Neha', shopName: 'Neha Prints', email: 'neha@example.com', password: 'Shop@1234' } }), 201);
+      const noPlan = expect(await call('POST', '/admin/shops', { token: admin, body: { ownerName: 'Neha', shopName: 'Neha Prints', email: 'neha@example.com', password: 'Shop@12345' } }), 201);
       assert.equal(noPlan.shop.subscription.active, false);
     });
 
@@ -714,7 +714,7 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
       assert.equal(d.deleted.paymentsKept, 1);
       ids.forEach((id) => assert.equal(mem.has(id), false, 'file deleted from storage'));
       expect(await call('GET', `/admin/shops/${newShop._id}`, { token: admin }), 404);
-      expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@1234' } }), 401);
+      expect(await call('POST', '/auth/login', { body: { email: 'ravi@example.com', password: 'Shop@12345' } }), 401);
       expect(await call('GET', `/public/shops/${newShop.slug}`), 404);
       const { Payment, User } = require('../src/models');
       const p = await Payment.findById(sp.payment.id);

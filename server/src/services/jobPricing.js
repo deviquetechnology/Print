@@ -63,8 +63,8 @@ function readZipEntry(buf, wanted) {
  *  PDF  -> exact count (pdf-lib)
  *  image -> 1
  *  .txt -> estimate (~90 chars x 50 lines per page at 12pt)
- *  .docx -> estimate from docProps/app.xml <Pages> (written by MS Word when saved)
- *  .doc / unreadable -> null (price confirmed at shop)
+ *  .docx/.doc/.odt/.rtf -> exact count after LibreOffice -> PDF
+ *  unreadable / no LibreOffice -> null (price confirmed at shop)
  */
 async function countPages(buffer, mimeType, name) {
   const kind = kindOf(mimeType, name);
@@ -79,10 +79,20 @@ async function countPages(buffer, mimeType, name) {
       const lines = buffer.toString('utf8').split(/\r?\n/).reduce((s, l) => s + Math.max(1, Math.ceil(l.length / 90)), 0);
       return { totalPages: Math.max(1, Math.ceil(lines / 50)), estimated: true };
     }
-    if (kind === 'docx') {
-      const xml = readZipEntry(buffer, 'docProps/app.xml');
-      const m = xml && /<Pages>(\d+)<\/Pages>/.exec(xml);
-      if (m && Number(m[1]) > 0) return { totalPages: Number(m[1]), estimated: true };
+    if (kind === 'docx' || kind === 'doc' || /\.(odt|rtf)$/i.test(name)) {
+      // Bug #10: docProps/app.xml <Pages> is often stale (a 3 page file said 1 page).
+      // Convert with LibreOffice and count the real PDF pages; if that is not possible -> price at shop.
+      try {
+        const { convertBuffer } = require('./wordToPdf');
+        const ext = (/\.[a-z]+$/i.exec(name) || ['.docx'])[0].toLowerCase();
+        const pdf = await convertBuffer(buffer, ext, Number(process.env.WORD_COUNT_TIMEOUT_MS) || 25000);
+        const doc = await PDFDocument.load(pdf, { ignoreEncryption: true, updateMetadata: false });
+        const n = doc.getPageCount();
+        if (n > 0) return { totalPages: n, estimated: false };
+      } catch {
+        /* no LibreOffice / conversion failed -> unknown, shop confirms the price */
+      }
+      return { totalPages: null, estimated: false };
     }
   } catch {
     /* unreadable -> unknown */
@@ -106,9 +116,60 @@ function pagesInRange(totalPages, pageRange) {
 
 // ---------- pricing ----------
 
-function pricingConfigured(pricing) {
+function printRatesConfigured(pricing) {
   if (!pricing || !pricing.rates) return false;
   return RATE_SIZES.some((s) => RATE_KEYS.some((k) => Number(pricing.rates?.[s]?.[k]) > 0));
+}
+
+// ---------- services catalogue (lamination, binding, spiral, photo prints, passport photos, custom) ----------
+
+const MAX_SERVICE_LINES = 20;
+
+/** Services the shop offers right now (on + priced) */
+/** multipart body field "services" (JSON string) -> array, never throws */
+function parseServicesField(v) {
+  try {
+    const r = JSON.parse(v || '[]');
+    return Array.isArray(r) ? r : [];
+  } catch {
+    return [];
+  }
+}
+
+function activeServices(pricing) {
+  return (pricing?.services || []).filter((s) => s && s.active !== false && s.key && Number(s.price) > 0);
+}
+
+function servicesConfigured(pricing) {
+  return activeServices(pricing).length > 0;
+}
+
+/** Rate card has print rates OR at least one priced service */
+function pricingConfigured(pricing) {
+  return printRatesConfigured(pricing) || servicesConfigured(pricing);
+}
+
+/**
+ * Customer / shopkeeper picks [{ key, qty }] -> job service lines with the shop's CURRENT rate.
+ * allowInactive: the shopkeeper may add a service that is switched off for customers.
+ */
+function buildServices(raw, pricing, { allowInactive = false } = {}) {
+  if (!Array.isArray(raw)) return [];
+  const list = (pricing?.services || []).filter((s) => s && s.key && (allowInactive || (s.active !== false && Number(s.price) > 0)));
+  const byKey = new Map(list.map((s) => [String(s.key), s]));
+  const merged = new Map();
+  raw.slice(0, MAX_SERVICE_LINES).forEach((r) => {
+    const key = String(r?.key || '');
+    const qty = Math.floor(Number(r?.qty));
+    const svc = byKey.get(key);
+    if (!svc || !(qty >= 1)) return;
+    merged.set(key, Math.min(500, (merged.get(key) || 0) + qty));
+  });
+  return [...merged.entries()].map(([key, qty]) => {
+    const s = byKey.get(key);
+    const unitPrice = round2(Number(s.price) || 0);
+    return { key, name: s.name, unit: s.unit || '', qty, unitPrice, price: round2(qty * unitPrice) };
+  });
 }
 
 function rateKey(o) {
@@ -131,22 +192,32 @@ function rateFor(pricing, o) {
  * Recomputes pages + price for every file of a job (mutates the files) and returns
  * { amount, partial }. amount = null when the shop has no rate card.
  */
-function priceFiles(files, pricing) {
+function priceFiles(files, pricing, services = []) {
   const on = pricingConfigured(pricing);
+  const printOn = printRatesConfigured(pricing);
   let amount = 0;
   let partial = false;
   files.forEach((f) => {
     const o = f.options || {};
     f.pages = pagesInRange(f.totalPages, o.pageRange);
-    if (on && f.pages !== null && f.pages !== undefined) {
+    if (printOn && f.pages !== null && f.pages !== undefined) {
       f.price = round2(f.pages * (o.copies || 1) * rateFor(pricing, o));
       amount += f.price;
     } else {
       f.price = null;
-      if (on) partial = true;
+      if (printOn) partial = true;
     }
   });
-  return on ? { amount: round2(amount), partial } : { amount: null, partial: false };
+  // service lines keep the rate they were added with (a later rate change does not reprice old orders)
+  const lines = services || [];
+  lines.forEach((s) => {
+    s.price = round2((Number(s.qty) || 0) * (Number(s.unitPrice) || 0));
+    amount += s.price;
+  });
+  const anyPriced = on || lines.some((s) => s.price > 0);
+  // print rate card empty but services priced: file prices are set at the shop
+  if (anyPriced && !printOn && files.length) partial = true;
+  return anyPriced ? { amount: round2(amount), partial } : { amount: null, partial: false };
 }
 
 /** Public part of the rate card the customer page needs for its live estimate */
@@ -162,11 +233,15 @@ function publicPricing(shop) {
     paymentWhen: p.paymentWhen === 'after_print' ? 'after_print' : 'upload',
     showBill: on(p.showBill),
     payMethods: { upiApp: on(pm.upiApp), qr: on(pm.qr), shopQr: on(pm.shopQr), cash: on(pm.cash) },
-    upiMerchant: !!p.upiMerchant,
+    // Bug #1: app intent only for a business VPA with a saved MCC, personal UPI gets QR + copy only
+    upiMerchant: !!(p.upiMerchant && /^\d{4}$/.test(p.upiMcc || '')),
   };
+  // services the customer can add to the order (price only when the shop shows prices)
+  out.services = activeServices(p).map((s) => ({ key: s.key, name: s.name, unit: s.unit || '', ...(out.showPrice ? { price: Number(s.price) } : {}) }));
   // shop turned every online method off -> treat as cash only
   if (!out.payMethods.upiApp && !out.payMethods.qr && !out.payMethods.shopQr) out.acceptUpi = false;
   if (out.showPrice) {
+    out.printRates = printRatesConfigured(p); // false = only services priced, page price set at the shop
     out.mode = p.mode || 'simple';
     out.otherSizeExtra = Number(p.otherSizeExtra) || 0;
     out.rates = {};
@@ -193,13 +268,17 @@ function effectivePrint(shopDefaults, override) {
 
 function upiParams(shop, job) {
   const p = shop.pricing || {};
-  return {
+  const params = {
     pa: p.upiId,
     pn: (p.upiPayeeName || shop.name || '').slice(0, 50),
     am: Number(job.amount || 0).toFixed(2),
     cu: 'INR',
     tn: `Token${job.token}`,
+    // Bug #1: unique transaction reference per order (alphanumeric, max 35)
+    tr: `DP${String(job._id || '').slice(-12)}T${job.token}`.replace(/[^A-Za-z0-9]/g, '').slice(0, 35),
   };
+  if (p.upiMerchant && /^\d{4}$/.test(p.upiMcc || '')) params.mc = p.upiMcc;
+  return params;
 }
 
 function upiLink(params) {
@@ -210,5 +289,5 @@ function upiLink(params) {
 
 module.exports = {
   RATE_SIZES, RATE_KEYS, PRINT_DEFAULTS, PRINT_KEYS,
-  kindOf, countPages, pagesInRange, pricingConfigured, rateFor, priceFiles, publicPricing, effectivePrint, upiParams, upiLink,
+  kindOf, countPages, pagesInRange, pricingConfigured, printRatesConfigured, servicesConfigured, activeServices, buildServices, parseServicesField, MAX_SERVICE_LINES, rateFor, priceFiles, publicPricing, effectivePrint, upiParams, upiLink,
 };

@@ -1,4 +1,25 @@
+import { useEffect, useState } from 'react';
 import { MARGIN_LABELS } from '../lib/printFormat';
+
+const SCALE_MIN = 25;
+const SCALE_MAX = 400;
+
+/** Bug #7: keep what the user types, clamp only on blur / Enter (typing 75 used to become 105) */
+function ScaleInput({ value, onCommit }) {
+  const [text, setText] = useState(String(value ?? 100));
+  useEffect(() => { setText(String(value ?? 100)); }, [value]);
+  const commit = () => {
+    const n = Number(text);
+    const clamped = Number.isFinite(n) && text.trim() !== '' ? Math.min(SCALE_MAX, Math.max(SCALE_MIN, Math.round(n))) : 100;
+    setText(String(clamped));
+    if (clamped !== value) onCommit(clamped);
+  };
+  return (
+    <input type="number" inputMode="numeric" min={SCALE_MIN} max={SCALE_MAX} className="input" value={text}
+      onChange={(e) => setText(e.target.value)} onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
+  );
+}
 
 /**
  * Font size, line height, margins, scale and orientation.
@@ -56,8 +77,7 @@ export default function PrintSettingsFields({ value, onChange, allowDefault = fa
       {showCustom && (
         <div>
           <label className="label">Custom Scale %</label>
-          <input type="number" min={10} max={400} className="input" value={v.customScale ?? defaults.customScale ?? 100}
-            onChange={(e) => num('customScale', Math.min(400, Math.max(10, Number(e.target.value) || 100)))} />
+          <ScaleInput value={v.customScale ?? defaults.customScale ?? 100} onCommit={(n) => set('customScale', n)} />
         </div>
       )}
     </div>

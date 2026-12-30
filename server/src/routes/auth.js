@@ -9,7 +9,8 @@ const { signToken, requireAuth } = require('../middleware/auth');
 const { User, Shop, PendingRegistration, PasswordResetOtp, LoginChallenge, AuthEvent } = require('../models');
 const { verifyGoogleCredential } = require('../services/google');
 const { activeAgreements, checkAccepted, recordAcceptance, pendingFor, publicView } = require('../services/agreements');
-const { subscriptionStatus } = require('../services/subscription');
+const { subscriptionStatus, addSubscription } = require('../services/subscription');
+const { Plan } = require('../models');
 const { createCaptcha, verifyCaptcha } = require('../services/captcha');
 const { sendRegistrationOtp, sendPasswordResetOtp, sendLoginSecurityOtp } = require('../services/email');
 const { clientIp } = require('../middleware/rateLimit');
@@ -19,6 +20,22 @@ const { disconnectUser } = require('../services/realtime');
 const { parseUserAgent, startSession, endSessionBySid, endUserSessions, logActivity } = require('../services/sessions');
 
 const router = express.Router();
+
+// Bug #3: every new shop gets the free trial automatically (cheapest active plan that has trialDays)
+async function startTrial(shop) {
+  try {
+    const plan = await Plan.findOne({ active: true, trialDays: { $gt: 0 } }).sort({ sortOrder: 1, priceInr: 1 });
+    if (!plan) return shop;
+    const claimed = await Shop.findOneAndUpdate({ _id: shop._id, trialUsed: false }, { $set: { trialUsed: true } });
+    if (!claimed) return shop;
+    const { shop: updated } = await addSubscription({ shopId: shop._id, plan, days: plan.trialDays, source: 'trial', note: `Auto trial of ${plan.name}` });
+    return updated || shop;
+  } catch (err) {
+    console.error('auto trial failed', err?.message);
+    return shop;
+  }
+}
+
 
 async function uniqueSlug(name) {
   const base = slugify(name) || 'shop';
@@ -238,8 +255,9 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
   }
   await recordAcceptance(user._id, pending.agreements || [], { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });
   await PendingRegistration.deleteOne({ _id: pending._id });
+  const trialShop = await startTrial(shop);
   await logActivity({ action: 'register', actor: user, target: user, shop, ip: user.lastLoginDevice.ip, device: deviceLabel(user.lastLoginDevice), note: 'New shop registered (email)' });
-  res.status(201).json({ token: signToken(user), user, shop: publicShop(shop) });
+  res.status(201).json({ token: signToken(user), user, shop: publicShop(trialShop) });
 }));
 
 router.post('/password/forgot', emailOtpIpLimiter, emailOtpLimiter, validate(S.registrationEmail), asyncHandler(async (req, res) => {
@@ -455,8 +473,9 @@ router.post('/google/register', authIpLimiter, validate(S.googleRegister), async
   }
   await recordAcceptance(user._id, accepted, { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });
   await AuthEvent.create({ user: user._id, type: 'login', ip: user.lastLoginDevice.ip });
+  const trialShop = await startTrial(shop);
   await logActivity({ action: 'register', actor: user, target: user, shop, ip: user.lastLoginDevice.ip, device: deviceLabel(user.lastLoginDevice), note: 'New shop registered (Google)' });
-  res.status(201).json({ token: signToken(user), user, role: user.role, redirect: '/dashboard/settings', shop: publicShop(shop), isNew: true });
+  res.status(201).json({ token: signToken(user), user, role: user.role, redirect: '/dashboard/settings', shop: publicShop(trialShop), isNew: true });
 }));
 
 router.post('/logout', requireAuth, asyncHandler(async (req, res) => {

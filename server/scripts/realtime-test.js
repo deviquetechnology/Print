@@ -98,10 +98,10 @@ const PNG = Buffer.from('89504E470D0A1A0A0000000D4948445200000001000000010806000
 
     await step('admin creates shop; same login form gives shopkeeper -> /dashboard', async () => {
       const plan = (await call('GET', '/admin/plans', { token: adminToken })).data.plans[0];
-      const s = await call('POST', '/admin/shops', { token: adminToken, body: { ownerName: 'Ravi', shopName: 'Live Xerox', email: 'live@shop.test', password: 'Shop@1234', planId: plan._id } });
+      const s = await call('POST', '/admin/shops', { token: adminToken, body: { ownerName: 'Ravi', shopName: 'Live Xerox', email: 'live@shop.test', password: 'Shop@12345', planId: plan._id } });
       assert.equal(s.status, 201);
       slug = s.data.shop.slug;
-      const r = await call('POST', '/auth/login', { body: { email: 'live@shop.test', password: 'Shop@1234', ...(await solve()) } });
+      const r = await call('POST', '/auth/login', { body: { email: 'live@shop.test', password: 'Shop@12345', ...(await solve()) } });
       assert.equal(r.data.role, 'shopkeeper');
       assert.equal(r.data.redirect, '/dashboard');
       shopToken = r.data.token;

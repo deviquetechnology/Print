@@ -10,6 +10,9 @@ export default function PasswordForm({ auth, noCurrent = false, onDone }) {
   const submit = async (e) => {
     e.preventDefault();
     if (f.newPassword !== f.confirm) return toast.error('New Passwords Do Not Match');
+    if (f.newPassword.length < 10 || !/[A-Za-z]/.test(f.newPassword) || !/\d/.test(f.newPassword) || !/[^A-Za-z0-9]/.test(f.newPassword)) {
+      return toast.error('Min 10 Characters With A Letter, A Number And A Symbol');
+    }
     setBusy(true);
     try {
       const d = await api('/auth/change-password', { method: 'POST', auth, body: { currentPassword: noCurrent ? '' : f.currentPassword, newPassword: f.newPassword } });
@@ -33,7 +36,7 @@ export default function PasswordForm({ auth, noCurrent = false, onDone }) {
           <PasswordInput required value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} autoComplete={k === 'currentPassword' ? 'current-password' : 'new-password'} />
         </div>
       ))}
-      <p className="text-xs text-ink-mute">Min 8 Characters, With At Least One Letter And One Number.</p>
+      <p className="text-xs text-ink-mute">Min 10 Characters, With A Letter, A Number And A Symbol.</p>
       <button className="btn-primary" disabled={busy}>{busy ? 'Saving…' : noCurrent ? 'Set Password' : 'Change Password'}</button>
     </form>
   );

@@ -25,7 +25,8 @@ export default function Login() {
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [loginError, setLoginError] = useState(null); // { message, register }
-  const [flow, setFlow] = useState('login');
+  const isForgotPath = (path) => /^\/(forgot-password|forgot|reset-password)\/?$/.test(path);
+  const [flow, setFlow] = useState(() => (isForgotPath(loc.pathname) ? 'forgot' : 'login'));
   const [loginChallenge, setLoginChallenge] = useState('');
   const [loginOtp, setLoginOtp] = useState('');
   const [verifyingLogin, setVerifyingLogin] = useState(false);
@@ -37,6 +38,12 @@ export default function Login() {
   const [verifyingReset, setVerifyingReset] = useState(false);
   const [resendSeconds, setResendSeconds] = useState(0);
   const capRef = useRef(null);
+
+  // Bug #2/#21: /forgot-password has its own URL, browser back returns to /login
+  useEffect(() => {
+    if (isForgotPath(loc.pathname)) setFlow((cur) => (cur === 'reset' ? cur : 'forgot'));
+    else if (loc.pathname === '/login') setFlow((cur) => (cur === 'forgot' || cur === 'reset' ? 'login' : cur));
+  }, [loc.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (resendSeconds <= 0) return undefined;
@@ -144,8 +151,8 @@ export default function Login() {
       setResetError('Enter The 6 Digit Verification Code');
       return;
     }
-    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
-      setResetError('Password Must Be At Least 8 Characters And Include A Letter And Number');
+    if (newPassword.length < 10 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword) || !/[^A-Za-z0-9]/.test(newPassword)) {
+      setResetError('Password Must Be At Least 10 Characters With A Letter, A Number And A Symbol');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -159,6 +166,7 @@ export default function Login() {
         body: { email: f.email, otp: resetOtp, newPassword },
       });
       setFlow('login');
+      nav('/login', { replace: true });
       setF((previous) => ({ ...previous, password: '' }));
       setResetOtp('');
       setNewPassword('');
@@ -192,7 +200,7 @@ export default function Login() {
           <button className="btn-primary btn-lg w-full" disabled={sendingReset}>
             {sendingReset ? 'Sending Code…' : 'Send Reset Code'}
           </button>
-          <button type="button" className="w-full text-sm font-semibold text-brand-700" onClick={() => { setFlow('login'); setResetError(''); }} disabled={resetBusy}>
+          <button type="button" className="w-full text-sm font-semibold text-brand-700" onClick={() => { setFlow('login'); setResetError(''); nav('/login'); }} disabled={resetBusy}>
             Back To Login
           </button>
         </form>
@@ -207,12 +215,12 @@ export default function Login() {
           </div>
           <div>
             <label className="label">New Password</label>
-            <PasswordInput required minLength={8} maxLength={72} autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} disabled={resetBusy} />
-            <p className="mt-1 text-xs text-ink-mute">At least 8 characters, including a letter and a number.</p>
+            <PasswordInput required minLength={10} maxLength={72} autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} disabled={resetBusy} />
+            <p className="mt-1 text-xs text-ink-mute">At least 10 characters, with a letter, a number and a symbol.</p>
           </div>
           <div>
             <label className="label">Confirm New Password</label>
-            <PasswordInput required minLength={8} maxLength={72} autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} disabled={resetBusy} />
+            <PasswordInput required minLength={10} maxLength={72} autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} disabled={resetBusy} />
           </div>
           {resetError && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{resetError}</p>}
           <button className="btn-primary btn-lg w-full" disabled={resetBusy || resetOtp.length !== 6}>
@@ -221,7 +229,7 @@ export default function Login() {
           <button type="button" className="w-full text-sm font-semibold text-brand-700 disabled:text-ink-mute" onClick={resendPasswordReset} disabled={resetBusy || resendSeconds > 0}>
             {sendingReset ? 'Sending…' : resendSeconds > 0 ? `Resend Code In ${countdown}` : 'Resend Code'}
           </button>
-          <button type="button" className="w-full text-sm text-ink-soft" onClick={() => { setFlow('login'); setResetError(''); }} disabled={resetBusy}>
+          <button type="button" className="w-full text-sm text-ink-soft" onClick={() => { setFlow('login'); setResetError(''); nav('/login'); }} disabled={resetBusy}>
             Back To Login
           </button>
         </form>
@@ -248,11 +256,18 @@ export default function Login() {
           </div>
         </div>
         <div className="-mt-2 flex justify-end">
-          <button type="button" className="text-sm font-semibold text-brand-700 hover:text-brand-800" onClick={() => { setFlow('forgot'); setResetError(''); }} disabled={busy}>
+          <button type="button" className="text-sm font-semibold text-brand-700 hover:text-brand-800" onClick={() => { setResetError(''); setFlow('forgot'); nav('/forgot-password'); }} disabled={busy}>
             Forgot Password?
           </button>
         </div>
-        <Captcha ref={capRef} onChange={setCap} />
+        <Captcha
+          ref={capRef}
+          onChange={(c) => {
+            setCap(c);
+            // Bug #20: old "Wrong Captcha" message goes away once the new captcha is being typed
+            if (c?.captchaText) setLoginError((e) => (e && /captcha/i.test(e.message) ? null : e));
+          }}
+        />
         {loginError && (
           <div role="alert" className="rounded-xl bg-red-50 px-3 py-2.5 text-sm text-red-700">
             {loginError.message}

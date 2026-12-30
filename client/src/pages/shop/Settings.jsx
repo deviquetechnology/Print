@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useOutletContext } from "react-router-dom";
 import { useShopAuth } from "../../lib/auth";
 import toast from "react-hot-toast";
-import { IndianRupee, Printer, Trash2, Upload } from "lucide-react";
+import { IndianRupee, Printer, Trash2, Upload, Plus, Layers } from "lucide-react";
 import { api, assetUrl } from "../../lib/api";
 import { inr } from "../../lib/format";
-import { RATE_KEYS, RATE_SIZES } from "../../lib/pricing";
+import { RATE_KEYS, RATE_SIZES, SERVICE_PRESETS } from "../../lib/pricing";
 import { PRINT_DEFAULTS, printSummary } from "../../lib/printFormat";
 import PasswordForm from "../../components/PasswordForm";
 import PrintSettingsFields from "../../components/PrintSettingsFields";
@@ -43,6 +43,60 @@ function RateInput({ value, onChange }) {
   );
 }
 
+const newKey = () => `custom-${Math.random().toString(36).slice(2, 8)}`;
+
+/** Services catalogue: lamination, binding, spiral, photo prints, passport photos + the shop's own */
+function ServicesEditor({ services, onChange }) {
+  const list = services || [];
+  const set = (i, patch) => onChange(list.map((s, j) => (j === i ? { ...s, ...patch } : s)));
+  const missing = SERVICE_PRESETS.filter((p) => !list.some((s) => s.key === p.key));
+  return (
+    <div className="mt-6 border-t border-slate-100 pt-5">
+      <div className="mb-1 flex items-center gap-2">
+        <Layers size={17} className="text-brand-600" />
+        <h3 className="font-bold">Services & Rates</h3>
+      </div>
+      <p className="mb-3 text-xs text-ink-mute">
+        Customers Can Add These To Their Order On The Upload Page. Only Services That Are On And Have A Price Are Shown. Price = Qty × Rate.
+      </p>
+      {list.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead>
+              <tr className="table-head">
+                <th className="py-2 pr-2">Service</th>
+                <th className="px-1 py-2">Unit</th>
+                <th className="px-1 py-2 text-right">Rate</th>
+                <th className="px-1 py-2 text-center">Show</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {list.map((s, i) => (
+                <tr key={s.key}>
+                  <td className="py-1.5 pr-2"><input className="input py-2" maxLength={60} value={s.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="Service Name" /></td>
+                  <td className="px-1 py-1.5"><input className="input py-2" maxLength={30} value={s.unit || ""} onChange={(e) => set(i, { unit: e.target.value })} placeholder="Per Sheet" /></td>
+                  <td className="w-28 px-1 py-1.5"><RateInput value={Number(s.price) || 0} onChange={(v) => set(i, { price: v })} /></td>
+                  <td className="px-1 py-1.5 text-center"><div className="inline-flex"><Toggle checked={s.active !== false} onChange={(v) => set(i, { active: v })} /></div></td>
+                  <td className="py-1.5 pl-1 text-right">
+                    <button type="button" className="rounded-lg p-2 text-ink-mute hover:bg-red-50 hover:text-red-600" title="Remove" onClick={() => onChange(list.filter((_, j) => j !== i))}><Trash2 size={15} /></button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {missing.map((p) => (
+          <button key={p.key} type="button" className="btn-outline btn-sm" onClick={() => onChange([...list, { ...p }])}><Plus size={13} /> {p.name}</button>
+        ))}
+        <button type="button" className="btn-soft btn-sm" disabled={list.length >= 30} onClick={() => onChange([...list, { key: newKey(), name: "", unit: "Per Item", price: 0, active: true }])}><Plus size={13} /> Custom Service</button>
+      </div>
+    </div>
+  );
+}
+
 /** Simple way: one B&W price + one Colour price per page, fills the whole rate card */
 function QuickRates({ onApply }) {
   const [bw, setBw] = useState(5);
@@ -75,17 +129,46 @@ function QuickRates({ onApply }) {
   );
 }
 
+// Bug #15/#17: Pricing and Default Print Settings share ONE /shop/settings request with retry,
+// so neither card stays empty on the first visit (cold API) until a reload or Save Details.
+let settingsPromise = null;
+function loadShopSettings(force = false) {
+  if (!settingsPromise || force) {
+    const attempt = (n) =>
+      api("/shop/settings", { auth: "shop" }).catch((e) =>
+        n > 0 ? new Promise((r) => setTimeout(r, 1200)).then(() => attempt(n - 1)) : Promise.reject(e),
+      );
+    settingsPromise = attempt(2).finally(() => {
+      setTimeout(() => { settingsPromise = null; }, 5000);
+    });
+  }
+  return settingsPromise;
+}
+
+function LoadFailed({ onRetry }) {
+  return (
+    <div className="card p-6 text-center">
+      <p className="text-sm text-ink-soft">Could Not Load This Section.</p>
+      <button type="button" className="btn-outline btn-sm mt-3" onClick={onRetry}>Retry</button>
+    </div>
+  );
+}
+
 function PricingCard() {
   const [p, setP] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const fileRef = useRef(null);
-  useEffect(() => {
-    api("/shop/settings", { auth: "shop" })
+  const fetchPricing = (force) => {
+    setFailed(false);
+    loadShopSettings(force)
       .then((d) =>
-        setP({ ...d.pricing, rates: { ...emptyRates(), ...d.pricing.rates } }),
+        setP({ ...(d.pricing || {}), rates: { ...emptyRates(), ...(d.pricing?.rates || {}) } }),
       )
-      .catch((e) => toast.error(e.message));
-  }, []);
+      .catch(() => setFailed(true));
+  };
+  useEffect(() => { fetchPricing(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!p && failed) return <LoadFailed onRetry={() => fetchPricing(true)} />;
   if (!p)
     return (
       <div className="card p-6">
@@ -112,8 +195,10 @@ function PricingCard() {
         upiId: p.upiId || "",
         upiPayeeName: p.upiPayeeName || "",
         upiMerchant: !!p.upiMerchant,
+        upiMcc: p.upiMerchant ? String(p.upiMcc || "").trim() : "",
         showBill: p.showBill !== false,
         payMethods: { ...PM_DEFAULT, ...(p.payMethods || {}) },
+        services: (p.services || []).map((s) => ({ key: s.key, name: String(s.name || "").trim(), unit: String(s.unit || "").trim(), price: Number(s.price) || 0, active: s.active !== false })),
         ...patch,
       };
       const d = await api("/shop/pricing", {
@@ -258,6 +343,8 @@ function PricingCard() {
         Side.
       </p>
 
+      <ServicesEditor services={p.services} onChange={(services) => setP({ ...p, services })} />
+
       <div className="mt-6 grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
         <div className="space-y-1">
           <Toggle
@@ -276,7 +363,9 @@ function PricingCard() {
             label="Accept Online Payment (UPI)"
           />
           <p className="pl-14 text-xs text-ink-mute">
-            Customer Pays After Upload. You Verify.
+            {p.paymentWhen === "after_print"
+              ? "Customer Pays After Print Is Complete. You Verify."
+              : "Customer Pays After Upload. You Verify."}
           </p>
         </div>
       </div>
@@ -384,6 +473,23 @@ function PricingCard() {
             Warning And Get Declined When Opened From A Website, So The UPI App
             Button Stays Hidden For Them (Customers Scan The QR Instead).
           </p>
+          {p.upiMerchant && (
+            <div className="pl-14 pt-2">
+              <label className="label" htmlFor="upi-mcc">Merchant Category Code (MCC)</label>
+              <input
+                id="upi-mcc"
+                className="input max-w-[10rem] font-mono"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="e.g. 7338"
+                value={p.upiMcc || ""}
+                onChange={(e) => setP({ ...p, upiMcc: e.target.value.replace(/\D/g, "").slice(0, 4) })}
+              />
+              <p className="mt-1 text-xs text-ink-mute">
+                4 Digit Code From Your Business UPI App / Bank. The Pay With UPI App Button Shows Only After It Is Saved.
+              </p>
+            </div>
+          )}
         </div>
         <div>
           <label className="label">Payee Name</label>
@@ -456,8 +562,8 @@ function PrintDefaultsCard() {
   const [v, setV] = useState(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api("/shop/settings", { auth: "shop" })
-      .then((d) => setV(d.printDefaults))
+    loadShopSettings()
+      .then((d) => setV(d?.printDefaults || PRINT_DEFAULTS))
       .catch(() => setV(PRINT_DEFAULTS));
   }, []);
   if (!v)

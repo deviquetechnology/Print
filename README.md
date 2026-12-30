@@ -314,3 +314,41 @@ New sections: For Customers / For Shopkeepers, **How To Use videos** (tabs for c
 
 ### Tests
 * `npm run smoke` (46 steps) and the new `npm run realtime` (12 steps: captcha, role login, live events, payment after print, manual amount). On ARM Linux use `smoke:arm` / `realtime:arm`.
+
+### Shop Health (churn call list) — Super Admin → Shop Health
+* Every new job (customer QR upload or walk-in) stamps `lastJobAt` on the shop (job records are purged after a few days, so activity lives on the shop). Old shops are back-filled at server start from the jobs still stored.
+* Buckets: **Healthy** (job in last 2 days), **Cooling** (2–N days), **Inactive** (no job for N+ days, default 7), **Never Used** (joined N+ days ago, zero jobs), plus **Plan Ends In 7 Days** and **Expired (Last 30 Days)**.
+* **To Call** list = Inactive + Never Used, running plan, not suspended, not snoozed. Oldest activity on top. Shows owner, phone (tap to call / WhatsApp with a ready message), last job, last dashboard visit, plan, last call.
+* **Log Call**: outcome (Talked / No Answer / Call Back / Will Use Again / Not Interested / Complaint), note, and hide from the list for N days. A new print job clears the snooze. Full call history on Shop Detail.
+* **Export Call List** (CSV), red badge on the sidebar and a "Shops To Call" card on the dashboard.
+* API: `GET /api/admin/health?days=7&segment=call|inactive|never|cooling|healthy|snoozed|expiring|lapsed|all&plan=active|all&q=`, `GET /api/admin/health/export.csv`, `POST /api/admin/health/shops/:id/follow-up`, `DELETE /api/admin/health/shops/:id/snooze`.
+
+### Services catalogue (lamination, binding, spiral, photo prints, passport photos)
+* Shop Settings → Pricing → **Services & Rates**: one-tap presets (Lamination · Per Sheet, Binding · Per Book, Spiral Binding · Per Book, Photo Print 4×6 · Per Photo, Passport Photos · Set Of 8) plus **Custom Service**. Each has its own name, unit, rate and Show/Hide toggle.
+* Customer upload page: **Extra Services** card with Add / − / + qty. Live estimate includes them (when prices are shown). Server re-prices: price = qty × shop rate; unknown or hidden services are ignored.
+* Job stores `services: [{ key, name, unit, qty, unitPrice, price }]` and they are added to `amount`. A line keeps the rate it was added with.
+* Shop dashboard: service chips on every job + **Add / Edit Services** (shop can also add hidden services). `PUT /api/shop/jobs/:id/services { services: [{ key, qty }] }`. Customer order page lists the services.
+* A rate card with only services (no page rates) still works: pages show as "At Shop", services are priced.
+
+
+---
+
+## Earnings Report (Shop → Earnings Report)
+* Daily / monthly report: **jobs, B&W pages vs colour pages, B&W / colour / services amount, total billed, UPI vs cash, total earned, not collected**.
+* Presets: Today, Yesterday, This Week, This Month, Last Month, This Year, or any custom range (daily up to 366 days, monthly up to 36 months).
+* **Download PDF** (A4 landscape, summary + day/month table) and **Download Excel** (.xlsx: Summary, Day Wise / Month Wise, All Jobs sheets).
+* Job cards now have **Paid Cash** and **Paid UPI** buttons (a customer UTR → Verify Payment = UPI). Old jobs: UTR = UPI, else cash.
+* Report lines live in the new `EarningEntry` collection (no files, no phone), so reports keep working after jobs are purged. Kept `REPORT_RETENTION_DAYS` (default 1095). Jobs still stored are copied in at server start. Deleting a shop deletes its report lines.
+* Earned = payments marked Paid / Verified. A job counts on its token day (IST). Deleted jobs are left out unless already paid.
+* API: `GET /api/shop/reports/earnings?from=YYYY-MM-DD&to=YYYY-MM-DD&group=day|month`, `GET /api/shop/reports/earnings/export.pdf|export.xlsx?...`, `PATCH /api/shop/jobs/:id/payment` now takes `method: upi|cash`.
+
+## Shop Timing & Status (Shop → Shop Timing & Status)
+* **Open Now / Close** (for 30 min, 1 hr, 2 hr, 4 hr or until opened again) and **Busy: Auto / Busy / Not Busy**.
+* **Day wise open / close time** for all 7 days (closed days, past-midnight and 24-hour days supported, IST).
+* **Wait time**: Auto (waiting jobs × minutes per job), Set By Me (e.g. 10 min), or Do Not Show. Auto busy when N+ jobs are waiting.
+* **ON / OFF switches for the customer QR page**: Open/Closed + today's time, Busy, Wait Time ("~10 Min Wait"), Full Weekly Timing. Optional message (e.g. "Lunch Break, Back At 2 PM").
+* **Allow Uploads While Closed** (off by default): when off, the QR page says "Shop Is Closed Now · Opens Tomorrow 9 AM" and the server refuses uploads (`SHOP_CLOSED`). Walk-in uploads are never blocked.
+* Dashboard shows a live status pill. Customer page refreshes the status every minute.
+* API: `GET/PUT /api/shop/availability`; `GET /api/public/shops/:slug` now has `availability`.
+
+Test both: `npm run report --prefix server` (ARM: `npm run report:arm --prefix server`).
