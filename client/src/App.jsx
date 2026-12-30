@@ -11,6 +11,7 @@ const ShopLayout = lazy(() => import('./layouts/ShopLayout'));
 const Dashboard = lazy(() => import('./pages/shop/Dashboard'));
 const QrPage = lazy(() => import('./pages/shop/QrPage'));
 const Billing = lazy(() => import('./pages/shop/Billing'));
+const ShopReferrals = lazy(() => import('./pages/shop/Referrals'));
 const ShopSettings = lazy(() => import('./pages/shop/Settings'));
 const ShopSupport = lazy(() => import('./pages/shop/Support'));
 const ManualUpload = lazy(() => import('./pages/shop/ManualUpload'));
@@ -24,6 +25,7 @@ const AdminPlans = lazy(() => import('./pages/admin/Plans'));
 const AdminCoupons = lazy(() => import('./pages/admin/Coupons'));
 const AdminCodes = lazy(() => import('./pages/admin/Codes'));
 const AdminPayments = lazy(() => import('./pages/admin/Payments'));
+const AdminReferrals = lazy(() => import('./pages/admin/Referrals'));
 const AdminSettings = lazy(() => import('./pages/admin/Settings'));
 const AdminPassword = lazy(() => import('./pages/admin/Password'));
 const AdminSupport = lazy(() => import('./pages/admin/Support'));
@@ -55,6 +57,7 @@ export default function App() {
           <Route index element={<Dashboard />} />
           <Route path="qr" element={<QrPage />} />
           <Route path="billing" element={<Billing />} />
+          <Route path="referrals" element={<ShopReferrals />} />
           <Route path="settings" element={<ShopSettings />} />
           <Route path="support" element={<ShopSupport />} />
           <Route path="manual-upload" element={<ManualUpload />} />
@@ -70,6 +73,7 @@ export default function App() {
           <Route path="coupons" element={<AdminCoupons />} />
           <Route path="codes" element={<AdminCodes />} />
           <Route path="payments" element={<AdminPayments />} />
+          <Route path="referrals" element={<AdminReferrals />} />
           <Route path="settings" element={<AdminSettings />} />
           <Route path="password" element={<AdminPassword />} />
           <Route path="support" element={<AdminSupport />} />

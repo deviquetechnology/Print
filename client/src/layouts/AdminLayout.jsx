@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom';
-import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X, MessageCircle, FileCheck2, MonitorSmartphone, HeartPulse } from 'lucide-react';
+import { BarChart3, Store, Layers, TicketPercent, KeyRound, Wallet, Settings, Lock, LogOut, Menu, X, MessageCircle, FileCheck2, MonitorSmartphone, HeartPulse, Gift } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import toast from 'react-hot-toast';
@@ -17,9 +17,10 @@ const NAV = [
   ['/admin/coupons', TicketPercent, 'Coupons'],
   ['/admin/codes', KeyRound, 'Activation Codes'],
   ['/admin/payments', Wallet, 'Payments'],
+  ['/admin/referrals', Gift, 'Referrals'],
   ['/admin/support', MessageCircle, 'Support Inbox'],
   ['/admin/agreements', FileCheck2, 'Agreements'],
-  ['/admin/settings', Settings, 'Payment Settings'],
+  ['/admin/settings', Settings, 'Payment & Referral Settings'],
   ['/admin/sessions', MonitorSmartphone, 'Sessions & Activity'],
   ['/admin/password', Lock, 'Change Password'],
 ];

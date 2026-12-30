@@ -22,4 +22,5 @@ module.exports = {
   ActivityLog: require('./ActivityLog'),
   Agreement: require('./Agreement'),
   AgreementAcceptance: require('./AgreementAcceptance'),
+  Referral: require('./Referral'),
 };

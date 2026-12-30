@@ -4,6 +4,7 @@ const shopSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    referralCode: { type: String, trim: true, uppercase: true, unique: true, sparse: true },
     owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     phone: { type: String, trim: true, maxlength: 15 },
     address: { type: String, trim: true, maxlength: 250 },

@@ -7,7 +7,7 @@ const { asyncHandler, HttpError } = require('../utils/http');
 const crypto = require('crypto');
 const { istDateString, addHours, addDays } = require('../utils/time');
 const { requireAuth, requireRole, loadShop, requireNotSuspended, requireActiveSubscription } = require('../middleware/auth');
-const { Job, Counter } = require('../models');
+const { Job, Counter, Setting, Referral } = require('../models');
 const storage = require('../services/storage');
 const { deleteJobFiles } = require('../services/cleanup');
 const { publicShop } = require('./auth');
@@ -17,13 +17,29 @@ const P = require('../services/jobPricing');
 const { jobChanged, emitToShop } = require('../services/realtime');
 const push = require('../services/push');
 const { countPagesPooled } = require('../services/pagePool');
+const { ensureReferralCode } = require('../services/referrals');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('shopkeeper'), loadShop);
 
 router.get('/me', asyncHandler(async (req, res) => {
   await req.shop.populate('currentPlan', 'name durationDays');
-  res.json({ user: req.user, shop: publicShop(req.shop) });
+  const settings = await Setting.getPayment();
+  res.json({ user: req.user, shop: { ...publicShop(req.shop), referralEnabled: settings.referralEnabled } });
+}));
+
+router.get('/referrals', asyncHandler(async (req, res) => {
+  const settings = await Setting.getPayment();
+  if (!settings.referralEnabled) throw new HttpError(404, 'Referrals Are Not Available', 'REFERRALS_DISABLED');
+  const code = await ensureReferralCode(req.shop);
+  const referrals = await Referral.find({ referrer: req.shop._id })
+    .sort({ createdAt: -1 }).limit(100).populate('referred', 'name city createdAt').lean();
+  res.json({
+    code,
+    offerText: settings.referralOfferText,
+    rewardDays: settings.referralRewardDays,
+    referrals,
+  });
 }));
 
 router.put('/profile', requireNotSuspended, validate(S.shopProfile), asyncHandler(async (req, res) => {

@@ -7,6 +7,9 @@ const settingSchema = new mongoose.Schema(
     razorpayEnabled: { type: Boolean, default: false },
     upiEnabled: { type: Boolean, default: false },
     codeEnabled: { type: Boolean, default: true },
+    referralEnabled: { type: Boolean, default: false },
+    referralRewardDays: { type: Number, min: 1, max: 3650, default: 7 },
+    referralOfferText: { type: String, trim: true, maxlength: 500, default: 'Refer another print shop and earn free subscription days after admin verification.' },
     upiId: { type: String, trim: true, default: '' },
     upiPayeeName: { type: String, trim: true, default: 'Devique Technology' },
     upiQr: {

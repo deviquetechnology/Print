@@ -32,6 +32,8 @@ export default function Register() {
   const [google, setGoogle] = useState(() => (loc.state?.googleCredential ? { credential: loc.state.googleCredential, ...googleProfile(loc.state.googleCredential) } : null));
   const [googleBusy, setGoogleBusy] = useState(false);
   const [f, setF] = useState({ shopName: '', name: '', email: '', phone: '', city: '', address: '', password: '' });
+  const [referralCode, setReferralCode] = useState(() => new URLSearchParams(window.location.search).get('referral') || '');
+  const [referralSettings, setReferralSettings] = useState(null);
   const [busy, setBusy] = useState(false);
   const [cap, setCap] = useState({});
   const [otpStep, setOtpStep] = useState(false);
@@ -49,6 +51,27 @@ export default function Register() {
     return () => clearTimeout(timer);
   }, [resendSeconds]);
 
+  useEffect(() => {
+    let active = true;
+    let errorShown = false;
+    const refreshReferralSettings = () => api('/public/referrals').then((settings) => {
+      if (active) setReferralSettings(settings);
+    }).catch((err) => {
+      if (active && !errorShown) {
+        errorShown = true;
+        toast.error(`Referral Offer Could Not Load: ${err.message}`);
+      }
+    });
+    refreshReferralSettings();
+    const interval = setInterval(() => { if (!document.hidden) refreshReferralSettings(); }, 60000);
+    window.addEventListener('focus', refreshReferralSettings);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshReferralSettings);
+    };
+  }, []);
+
   if (user) return <Navigate to="/dashboard" replace />;
 
   const mustAgree = terms.list.some((a) => a.required);
@@ -64,7 +87,7 @@ export default function Register() {
     setError('');
     setGoogleBusy(true);
     try {
-      const d = await api('/auth/google/register', { method: 'POST', body: { credential, agreements } });
+      const d = await api('/auth/google/register', { method: 'POST', body: { credential, agreements, referralCode } });
       if (d.user.role === 'superadmin') {
         tokens.clear('shop'); tokens.set('admin', d.token); nav('/admin', { replace: true }); return;
       }
@@ -101,7 +124,7 @@ export default function Register() {
     setError('');
     setBusy(true);
     try {
-      const d = await api('/auth/register', { method: 'POST', body: { ...f, ...cap, agreements } });
+      const d = await api('/auth/register', { method: 'POST', body: { ...f, ...cap, agreements, referralCode } });
       setOtpStep(true);
       setOtp('');
       setResendSeconds(d.resendAfter || 60);
@@ -191,6 +214,7 @@ export default function Register() {
             </div>
           </div>
           <p className="text-xs text-ink-mute">Your Shop Is Created Right Away. Add Shop Name, Mobile, City And Address Anytime In Settings.</p>
+          {referralSettings?.enabled && <div><label className="label">Referral Code (Optional)</label><input className="input font-mono uppercase" maxLength={20} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="Enter Your Referral Code" />{referralSettings.offerText && <p className="mt-1 text-xs text-ink-mute">{referralSettings.offerText}</p>}</div>}
           <AgreementCheckbox agreements={terms.list} checked={agreed} onChange={(v) => { setAgreed(v); setError(''); }} disabled={googleBusy} />
           {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
           <button type="button" className="btn-primary btn-lg w-full" disabled={googleBusy || terms.loading || !agreementsOk} onClick={() => googleSignUp(google.credential)}>
@@ -216,6 +240,7 @@ export default function Register() {
         </div>
         <div><label className="label">Email</label><input type="email" required className="input" value={f.email} onChange={set('email')} autoComplete="email" /></div>
         <div><label className="label">Password</label><PasswordInput required minLength={10} pattern="(?=.*[A-Za-z])(?=.*\d)(?=.*[^A-Za-z0-9]).{10,72}" title="Min 10 Characters With A Letter, A Number And A Symbol" value={f.password} onChange={set('password')} autoComplete="new-password" placeholder="Min 10, Letter + Number + Symbol" /></div>
+        {referralSettings?.enabled && <div><label className="label">Referral Code (Optional)</label><input className="input font-mono uppercase" maxLength={20} value={referralCode} onChange={(e) => setReferralCode(e.target.value.toUpperCase())} placeholder="Enter Your Referral Code" />{referralSettings.offerText && <p className="mt-1 text-xs text-ink-mute">{referralSettings.offerText}</p>}</div>}
         <Captcha ref={capRef} onChange={setCap} />
         <AgreementCheckbox agreements={terms.list} checked={agreed} onChange={(v) => { setAgreed(v); setError(''); }} disabled={busy} />
         {error && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}

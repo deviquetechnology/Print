@@ -15,6 +15,7 @@ const { createCaptcha, verifyCaptcha } = require('../services/captcha');
 const { sendRegistrationOtp, sendPasswordResetOtp, sendLoginSecurityOtp } = require('../services/email');
 const { clientIp } = require('../middleware/rateLimit');
 const { env } = require('../config/env');
+const { validateReferralCode, attachReferral } = require('../services/referrals');
 
 const { disconnectUser } = require('../services/realtime');
 const { parseUserAgent, startSession, endSessionBySid, endUserSessions, logActivity } = require('../services/sessions');
@@ -142,7 +143,8 @@ router.post('/register', emailOtpIpLimiter, emailOtpLimiter, authIpLimiter, auth
   // agreements first (does not use up the one-time captcha)
   const accepted = await checkAccepted(req.body.agreements);
   await checkCaptcha(req.body);
-  const { shopName, name, email, phone, password, city, address } = req.body;
+  const { shopName, name, email, phone, password, city, address, referralCode } = req.body;
+  const acceptedReferralCode = await validateReferralCode(referralCode);
   if (await User.exists({ email })) throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
 
   const now = new Date();
@@ -166,7 +168,7 @@ router.post('/register', emailOtpIpLimiter, emailOtpLimiter, authIpLimiter, auth
     { email },
     {
       $set: {
-        name, shopName, phone, city, address, agreements: accepted, passwordHash: user.passwordHash, otpHash: hash,
+        name, shopName, phone, city, address, referralCode: acceptedReferralCode, agreements: accepted, passwordHash: user.passwordHash, otpHash: hash,
         attempts: 0, lastSentAt: now, expiresAt: new Date(now.getTime() + OTP_TTL_MS),
         purgeAt: new Date(now.getTime() + PENDING_REGISTRATION_TTL_MS),
         sendWindowStartedAt: sameSendWindow ? pending.sendWindowStartedAt : now,
@@ -225,6 +227,7 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
     await PendingRegistration.deleteOne({ _id: pending._id });
     throw new HttpError(409, 'Email Already Registered. Please Login.', 'EMAIL_TAKEN');
   }
+  const referralCode = await validateReferralCode(pending.referralCode);
 
   const user = new User({
     name: pending.name,
@@ -249,8 +252,9 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
   await user.save();
   try {
     await shop.save();
+    await attachReferral({ code: referralCode, shop });
   } catch (error) {
-    await User.deleteOne({ _id: user._id });
+    await Promise.all([User.deleteOne({ _id: user._id }), Shop.deleteOne({ _id: shop._id })]);
     throw error;
   }
   await recordAcceptance(user._id, pending.agreements || [], { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });
@@ -442,6 +446,7 @@ router.post('/google/register', authIpLimiter, validate(S.googleRegister), async
   const g = await verifyGoogleCredential(req.body.credential);
   const existing = await findGoogleUser(g);
   if (existing) return res.json({ ...(await googleLogin(existing, g, req)), existing: true });
+  const referralCode = await validateReferralCode(req.body.referralCode);
 
   const user = new User({
     name: g.name.length >= 2 ? g.name : 'Shop Owner',
@@ -467,8 +472,9 @@ router.post('/google/register', authIpLimiter, validate(S.googleRegister), async
   }
   try {
     await shop.save();
+    await attachReferral({ code: referralCode, shop });
   } catch (error) {
-    await User.deleteOne({ _id: user._id });
+    await Promise.all([User.deleteOne({ _id: user._id }), Shop.deleteOne({ _id: shop._id })]);
     throw error;
   }
   await recordAcceptance(user._id, accepted, { ip: user.lastLoginDevice.ip, userAgent: user.lastLoginDevice.userAgent });

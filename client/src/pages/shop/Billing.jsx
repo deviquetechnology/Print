@@ -279,8 +279,8 @@ export default function Billing() {
                   <tr key={p._id}><td className="py-2.5">{dateTime(p.createdAt)}</td><td>{titleCase(p.planSnapshot?.name)}</td><td className="capitalize">{p.method === 'upi' ? 'UPI' : p.method}</td><td>{inr(p.amount)}</td>
                     <td><StatusBadge status={p.status} label={p.status === 'pending' ? 'Under Review' : undefined} />{p.rejectReason && <p className="text-xs text-red-600">{p.rejectReason}</p>}</td></tr>
                 ))}
-                {history.subscriptions.filter((s) => ['code', 'trial', 'admin'].includes(s.source)).map((s) => (
-                  <tr key={s._id}><td className="py-2.5">{dateTime(s.createdAt)}</td><td>{titleCase(s.plan?.name) || 'Extension'}</td><td className="capitalize">{s.source === 'code' ? 'Activation Code' : s.source}</td><td>+{s.days} Days</td><td><StatusBadge status="paid" label="Active" /></td></tr>
+                {history.subscriptions.filter((s) => ['code', 'trial', 'admin', 'referral'].includes(s.source)).map((s) => (
+                  <tr key={s._id}><td className="py-2.5">{dateTime(s.createdAt)}</td><td>{titleCase(s.plan?.name) || 'Extension'}</td><td className="capitalize">{s.source === 'code' ? 'Activation Code' : s.source === 'referral' ? 'Referral Reward' : s.source}</td><td>+{s.days} Days</td><td><StatusBadge status="paid" label="Active" /></td></tr>
                 ))}
               </tbody>
             </table>

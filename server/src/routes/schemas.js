@@ -152,6 +152,7 @@ module.exports = {
     captchaId: z.string().max(200).optional(),
     captchaText: z.string().trim().max(10).optional(),
     agreements: acceptedAgreements,
+    referralCode: z.string().trim().toUpperCase().max(20).optional().default(''),
   }),
   googleLogin: z.object({ credential: z.string().min(20).max(4096) }),
   // Google sign-up: only the Google credential + ticked agreements. Shop details are filled later in Settings.
@@ -159,6 +160,7 @@ module.exports = {
     credential: z.string().min(20).max(4096),
     shopName: z.string().trim().max(100).optional().default(''),
     agreements: acceptedAgreements,
+    referralCode: z.string().trim().toUpperCase().max(20).optional().default(''),
   }),
   agreementAccept: z.object({ agreements: acceptedAgreements }),
   agreement: z.object({
@@ -238,6 +240,9 @@ module.exports = {
     razorpayEnabled: z.boolean().optional(),
     upiEnabled: z.boolean().optional(),
     codeEnabled: z.boolean().optional(),
+    referralEnabled: z.boolean().optional(),
+    referralRewardDays: z.coerce.number().int().min(1).max(3650).optional(),
+    referralOfferText: z.string().trim().max(500).optional(),
     upiId: z.string().trim().max(60).refine((v) => v === '' || /^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(v), 'Invalid UPI Id').optional(),
     upiPayeeName: z.string().trim().max(60).optional(),
     supportPhone: z.string().trim().max(20).optional(),
@@ -246,6 +251,8 @@ module.exports = {
   extend: z.object({ days: z.coerce.number().int().min(1).max(3650), note: z.string().trim().max(300).optional().default('') }),
   assignPlan: z.object({ planId: objectId, note: z.string().trim().max(300).optional().default('') }),
   reject: z.object({ reason: z.string().trim().min(3).max(300) }),
+  referralApproval: z.object({ days: z.coerce.number().int().min(1).max(3650) }),
+  referralReject: z.object({ reason: z.string().trim().max(300).optional().default('') }),
   shopProfile: z.object({
     ownerName: z.string().trim().min(2).max(80).optional(),
     name: z.string().trim().min(2).max(100).optional(),

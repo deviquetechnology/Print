@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, NavLink, Navigate, Outlet, useLocation } from 'react-router-dom';
-import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, Lock, Ban, Menu, X, MessageCircle, UploadCloud, BarChart3, Clock } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { LayoutDashboard, QrCode, CreditCard, Settings, LogOut, Lock, Ban, Menu, X, MessageCircle, UploadCloud, BarChart3, Clock, Gift } from 'lucide-react';
 import Logo from '../components/Logo';
 import Spinner from '../components/Spinner';
 import AgreementGate from '../components/AgreementGate';
 import { useShopAuth } from '../lib/auth';
-import { tokens } from '../lib/api';
+import { api, tokens } from '../lib/api';
 import { dateOnly } from '../lib/format';
 
 const NAV = [
@@ -49,6 +50,27 @@ export default function ShopLayout() {
   const { user, shop, loading, signOut, refresh } = useShopAuth();
   const loc = useLocation();
   const [open, setOpen] = useState(false);
+  const [referralsEnabled, setReferralsEnabled] = useState(null);
+  useEffect(() => {
+    let active = true;
+    let errorShown = false;
+    const refreshReferralStatus = () => api('/public/referrals').then((d) => {
+      if (active) setReferralsEnabled(!!d.enabled);
+    }).catch((error) => {
+      if (active && !errorShown) {
+        errorShown = true;
+        toast.error(`Referral Settings Could Not Load: ${error.message}`);
+      }
+    });
+    refreshReferralStatus();
+    const interval = setInterval(() => { if (!document.hidden) refreshReferralStatus(); }, 60000);
+    window.addEventListener('focus', refreshReferralStatus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener('focus', refreshReferralStatus);
+    };
+  }, []);
   if (loading) return <Spinner full />;
   if (!user || !tokens.get('shop')) return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
 
@@ -71,7 +93,7 @@ export default function ShopLayout() {
         </p>
       </div>
       <nav className="space-y-1">
-        {NAV.map((n) => (
+        {((referralsEnabled ?? shop?.referralEnabled) ? [...NAV.slice(0, 6), { to: '/dashboard/referrals', icon: Gift, label: 'Refer A Shop' }, ...NAV.slice(6)] : NAV).map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} onClick={() => setOpen(false)}
             className={({ isActive }) => `flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition ${isActive ? 'bg-brand-600 text-white shadow-soft' : 'text-ink-soft hover:bg-slate-50'}`}>
             <n.icon size={18} /> {n.label}

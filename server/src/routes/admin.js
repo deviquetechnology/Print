@@ -6,7 +6,7 @@ const { activationCode } = require('../utils/codes');
 const { istDateString } = require('../utils/time');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { imageUpload, verifyMagic } = require('../middleware/upload');
-const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, EarningEntry, Setting, Agreement, AgreementAcceptance, Session } = require('../models');
+const { Shop, User, Plan, Coupon, ActivationCode, Payment, Subscription, Job, EarningEntry, Setting, Agreement, AgreementAcceptance, Session, Referral } = require('../models');
 const { seedDefaultAgreements } = require('../services/agreements');
 const { slugify } = require('../utils/codes');
 const { addSubscription, adjustSubscription, subscriptionStatus } = require('../services/subscription');
@@ -314,6 +314,76 @@ router.post('/payments/:id/reject', validate(S.reject), asyncHandler(async (req,
   );
   if (!pay) throw new HttpError(400, 'Only Pending UPI Payments Can Be Rejected');
   res.json({ ok: true, payment: pay });
+}));
+
+// ---------------- Referrals ----------------
+router.get('/referrals', asyncHandler(async (req, res) => {
+  const { p, limit, skip } = page(req);
+  const status = ['pending', 'processing', 'approved', 'rejected'].includes(req.query.status) ? req.query.status : '';
+  const filter = status ? { status } : {};
+  const [items, total, settings] = await Promise.all([
+    Referral.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit)
+      .populate({ path: 'referrer', select: 'name slug owner', populate: { path: 'owner', select: 'name email' } })
+      .populate({ path: 'referred', select: 'name slug owner createdAt', populate: { path: 'owner', select: 'name email' } }).lean(),
+    Referral.countDocuments(filter),
+    Setting.getPayment(),
+  ]);
+  res.json({ items, total, page: p, limit, referralRewardDays: settings.referralRewardDays, referralEnabled: settings.referralEnabled });
+}));
+
+router.post('/referrals/:id/approve', validate(S.referralApproval), asyncHandler(async (req, res) => {
+  const now = new Date();
+  let referral = await Referral.findOneAndUpdate(
+    { _id: req.params.id, status: 'pending' },
+    { $set: { status: 'processing', processingAt: now, rewardDays: req.body.days } },
+    { new: true }
+  );
+  if (!referral) {
+    const processing = await Referral.findOne({ _id: req.params.id, status: 'processing' });
+    if (!processing || (processing.processingAt && now - processing.processingAt < 5 * 60 * 1000)) {
+      throw new HttpError(409, 'Referral Is Already Being Processed Or Reviewed', 'REFERRAL_NOT_PENDING');
+    }
+    referral = await Referral.findOneAndUpdate(
+      { _id: processing._id, status: 'processing', processingAt: processing.processingAt },
+      { $set: { processingAt: now, rewardDays: req.body.days } },
+      { new: true }
+    );
+    if (!referral) throw new HttpError(409, 'Referral Is Already Being Processed', 'REFERRAL_NOT_PENDING');
+  }
+  try {
+    let subscription = await Subscription.findOne({ referral: referral._id });
+    if (!subscription) {
+      const result = await addSubscription({
+        shopId: referral.referrer,
+        days: req.body.days,
+        source: 'referral',
+        referral: referral._id,
+        note: `Referral reward for shop ${referral.referred}`,
+        createdBy: req.user._id,
+      });
+      subscription = result.subscription;
+    }
+    const updated = await Referral.findOneAndUpdate(
+      { _id: referral._id, status: 'processing' },
+      { $set: { status: 'approved', rewardDays: subscription.days, approvedBy: req.user._id, approvedAt: new Date() }, $unset: { processingAt: 1 } },
+      { new: true }
+    );
+    if (!updated) throw new HttpError(409, 'Could Not Finalize Referral Approval', 'REFERRAL_NOT_PENDING');
+    res.json({ ok: true, referral: updated, subscription });
+  } catch (error) {
+    await Referral.updateOne({ _id: referral._id, status: 'processing' }, { $set: { status: 'pending' }, $unset: { processingAt: 1 } });
+    throw error;
+  }
+}));
+
+router.post('/referrals/:id/reject', validate(S.referralReject), asyncHandler(async (req, res) => {
+  const referral = await Referral.findOneAndUpdate(
+    { _id: req.params.id, status: 'pending' },
+    { $set: { status: 'rejected', rejectReason: req.body.reason, rejectedBy: req.user._id, rejectedAt: new Date() } },
+    { new: true }
+  );
+  if (!referral) throw new HttpError(409, 'Only Pending Referrals Can Be Rejected', 'REFERRAL_NOT_PENDING');
+  res.json({ ok: true, referral });
 }));
 
 // ---------------- Settings ----------------

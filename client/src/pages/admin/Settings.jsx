@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
-import { CreditCard, QrCode, KeyRound, Upload, AlertTriangle } from 'lucide-react';
+import { CreditCard, QrCode, KeyRound, Upload, AlertTriangle, Gift } from 'lucide-react';
 import { api, assetUrl } from '../../lib/api';
 import Spinner from '../../components/Spinner';
 import { PageHead, Toggle } from './ui';
@@ -17,6 +17,7 @@ export default function Settings() {
     try {
       const d = await api('/admin/settings', { method: 'PUT', auth: 'admin', body: {
         razorpayEnabled: s.razorpayEnabled, upiEnabled: s.upiEnabled, codeEnabled: s.codeEnabled, upiId: s.upiId, upiPayeeName: s.upiPayeeName, supportPhone: s.supportPhone, supportEmail: s.supportEmail,
+        referralEnabled: s.referralEnabled, referralRewardDays: Number(s.referralRewardDays), referralOfferText: s.referralOfferText,
       } });
       setS(d.settings);
       toast.success('Settings Saved');
@@ -31,7 +32,7 @@ export default function Settings() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
-      <PageHead title="Payment Settings" sub="Shops See Only The Methods You Turn On."><button type="button" className="btn-primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save Settings'}</button></PageHead>
+      <PageHead title="Payment & Referral Settings" sub="Control Payment Options And Shop Referral Rewards."><button type="button" className="btn-primary" onClick={save} disabled={busy}>{busy ? 'Saving…' : 'Save Settings'}</button></PageHead>
 
       <div className="card p-5">
         <div className="flex items-center justify-between gap-4">
@@ -63,6 +64,17 @@ export default function Settings() {
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3"><KeyRound className="text-brand-600" /><div><h2 className="font-bold">Activation Codes</h2><p className="text-xs text-ink-mute">Shops Can Redeem Codes You Generate.</p></div></div>
           <Toggle checked={s.codeEnabled} onChange={(v) => setS({ ...s, codeEnabled: v })} />
+        </div>
+      </div>
+
+      <div className="card space-y-4 p-5">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3"><Gift className="text-brand-600" /><div><h2 className="font-bold">Shop Referrals</h2><p className="text-xs text-ink-mute">Shops Earn Reward Days Only After You Verify And Approve A Referral.</p></div></div>
+          <Toggle checked={s.referralEnabled} onChange={(v) => setS({ ...s, referralEnabled: v })} label={s.referralEnabled ? 'On' : 'Off'} />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-[180px_1fr]">
+          <div><label className="label">Default Reward Days</label><input type="number" min="1" max="3650" className="input" value={s.referralRewardDays} onChange={(e) => setS({ ...s, referralRewardDays: e.target.value })} /></div>
+          <div><label className="label">Offer Text Shown To Shops</label><textarea className="input min-h-24" maxLength={500} value={s.referralOfferText} onChange={(e) => setS({ ...s, referralOfferText: e.target.value })} placeholder="Write the referral offer shops will see." /></div>
         </div>
       </div>
 

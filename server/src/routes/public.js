@@ -11,6 +11,7 @@ const QRCode = require('qrcode');
 const { jobUpload, screenshotUpload, verifyMagic, cleanupTemp } = require('../middleware/upload');
 const P = require('../services/jobPricing');
 const { Shop, Plan, Job, Counter, Setting, UploadLock } = require('../models');
+const { getReferralSettings } = require('../services/referrals');
 const storage = require('../services/storage');
 const { env } = require('../config/env');
 const { emitToShop } = require('../services/realtime');
@@ -27,6 +28,12 @@ router.get('/plans', asyncHandler(async (_req, res) => {
 router.get('/contact', asyncHandler(async (_req, res) => {
   const s = await Setting.getPayment();
   res.json({ supportPhone: s.supportPhone, supportEmail: s.supportEmail });
+}));
+
+router.get('/referrals', asyncHandler(async (_req, res) => {
+  const referral = await getReferralSettings();
+  res.set('Cache-Control', 'no-store');
+  res.json({ enabled: referral.enabled, offerText: referral.offerText });
 }));
 
 async function findShop(slug) {
