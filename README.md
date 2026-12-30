@@ -352,3 +352,4 @@ New sections: For Customers / For Shopkeepers, **How To Use videos** (tabs for c
 * API: `GET/PUT /api/shop/availability`; `GET /api/public/shops/:slug` now has `availability`.
 
 Test both: `npm run report --prefix server` (ARM: `npm run report:arm --prefix server`).
+hh
