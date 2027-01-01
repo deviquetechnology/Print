@@ -904,8 +904,8 @@ export default function Dashboard() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold">
-            Print Jobs{' '}
-            <span className={`chip text-[11px] ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}>
+            <span>Print Jobs</span>
+            <span className={`chip shrink-0 text-[11px] ${live ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-ink-mute'}`}>
               <span className={`h-2 w-2 rounded-full ${live ? 'animate-pulse bg-emerald-500' : 'bg-slate-400'}`} /> {live ? 'Live' : 'Connecting…'}
             </span>
           </h1>

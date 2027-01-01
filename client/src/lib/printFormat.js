@@ -115,20 +115,27 @@ export async function relayoutPdf(bytes, s, paperSize, pageRange = '') {
     }
 
     const out = await PDFDocument.create();
-    const embedded = await out.embedPdf(src, indices);
+    const indicesWithContents = indices.filter((i) => pages[i].node.Contents());
+    const embedded = indicesWithContents.length ? await out.embedPdf(src, indicesWithContents) : [];
+    const embeddedByIndex = new Map(indicesWithContents.map((index, i) => [index, embedded[i]]));
     const m = (MARGINS_MM[s.margin] ?? MARGINS_MM.normal) * MM_TO_PT;
-    embedded.forEach((emb) => {
-      const landscape = s.orientation === 'auto' ? emb.width > emb.height : s.orientation === 'landscape';
+    indices.forEach((index) => {
+      const emb = embeddedByIndex.get(index);
+      const { width, height } = emb || pages[index].getSize();
+      const landscape = s.orientation === 'auto' ? width > height : s.orientation === 'landscape';
       const [W, H] = landscape ? [ph, pw] : [pw, ph];
-      let k;
-      if (s.scale === 'fit') k = Math.min((W - 2 * m) / emb.width, (H - 2 * m) / emb.height);
-      else k = (s.scale === 'actual' ? 100 : s.customScale) / 100;
-      const w = emb.width * k; const h = emb.height * k;
       const page = out.addPage([W, H]);
-      page.drawPage(emb, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+      if (emb) {
+        let k;
+        if (s.scale === 'fit') k = Math.min((W - 2 * m) / emb.width, (H - 2 * m) / emb.height);
+        else k = (s.scale === 'actual' ? 100 : s.customScale) / 100;
+        const w = emb.width * k; const h = emb.height * k;
+        page.drawPage(emb, { x: (W - w) / 2, y: (H - h) / 2, width: w, height: h });
+      }
     });
     return { bytes: await out.save(), changed: true };
   } catch (e) {
+    console.error('Could Not Relayout PDF:', e);
     if (e?.message === 'Page Range Does Not Match Any Pages') throw e;
     if (hasRange) throw new Error('Could Not Apply Page Range To This PDF. Please Check The Range And Try Again.');
     return { bytes, changed: false };

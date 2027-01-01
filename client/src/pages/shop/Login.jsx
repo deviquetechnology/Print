@@ -119,7 +119,7 @@ export default function Login() {
       setFlow('reset');
       setResetOtp('');
       setResendSeconds(d.resendAfter || 60);
-      toast.success(`Reset Code Sent To ${f.email}`);
+      toast.success(d.message);
     } catch (err) {
       setResetError(err.message);
       toast.error(err.message);
@@ -135,7 +135,7 @@ export default function Login() {
       const d = await api('/auth/password/forgot', { method: 'POST', body: { email: f.email } });
       setResendSeconds(d.resendAfter || 60);
       setResetOtp('');
-      toast.success('A New Reset Code Has Been Sent');
+      toast.success(d.message);
     } catch (err) {
       setResetError(err.message);
       toast.error(err.message);

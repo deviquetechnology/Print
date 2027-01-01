@@ -73,6 +73,11 @@ const OTP_MAX_SENDS = 5;
 const OTP_MAX_ATTEMPTS = 5;
 const LOGIN_OTP_TTL_MS = 10 * 60 * 1000;
 const SECURITY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const passwordResetRequestResponse = () => ({
+  ok: true,
+  message: 'If An Account Exists With This Email, A Reset Code Will Be Sent.',
+  resendAfter: OTP_RESEND_MS / 1000,
+});
 
 function deviceInfo(req) {
   const ua = String(req.headers['user-agent'] || '').slice(0, 300);
@@ -267,22 +272,20 @@ router.post('/register/verify', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
 router.post('/password/forgot', emailOtpIpLimiter, emailOtpLimiter, validate(S.registrationEmail), asyncHandler(async (req, res) => {
   const { email } = req.body;
   const user = await User.findOne({ email }).select('_id active');
-  if (!user) throw new HttpError(404, 'No Account Found With This Email. Please Register First.', 'ACCOUNT_NOT_FOUND');
-  if (!user.active) throw new HttpError(403, 'This Account Is Disabled. Please Contact Support.', 'DISABLED');
+  if (!user || !user.active) return res.json(passwordResetRequestResponse());
 
   const now = new Date();
   const pending = await PasswordResetOtp.findOne({ email });
   if (pending) {
     const resendAfter = remainingSeconds(new Date(pending.lastSentAt.getTime() + OTP_RESEND_MS), now);
-    if (resendAfter > 0) return res.json({ ok: true, resendAfter: OTP_RESEND_MS / 1000 });
+    if (resendAfter > 0) return res.json(passwordResetRequestResponse());
   }
   const sameSendWindow = pending && now - pending.sendWindowStartedAt < OTP_SEND_WINDOW_MS;
   if (sameSendWindow && pending.sendCount >= OTP_MAX_SENDS) {
-    return res.json({ ok: true, resendAfter: OTP_RESEND_MS / 1000 });
+    return res.json(passwordResetRequestResponse());
   }
 
   const { otp, hash } = makeOtp(email, 'password-reset');
-  await sendPasswordResetOtp(email, otp);
   await PasswordResetOtp.findOneAndUpdate(
     { email },
     {
@@ -298,7 +301,10 @@ router.post('/password/forgot', emailOtpIpLimiter, emailOtpLimiter, validate(S.r
     },
     { upsert: true, new: true, setDefaultsOnInsert: true }
   );
-  res.json({ ok: true, resendAfter: OTP_RESEND_MS / 1000 });
+  Promise.resolve()
+    .then(() => sendPasswordResetOtp(email, otp))
+    .catch((error) => console.error('password reset email failed', error?.message));
+  res.json(passwordResetRequestResponse());
 }));
 
 router.post('/password/reset', emailOtpIpLimiter, emailOtpLimiter, validate(S.passwordReset), asyncHandler(async (req, res) => {
@@ -344,12 +350,12 @@ router.post('/login', authIpLimiter, authLimiter, validate(S.login), asyncHandle
   await checkCaptcha(req.body);
   const { email, password, role } = req.body;
   const user = await User.findOne({ email }).select('+passwordHash +activeSessionId');
-  if (!user) throw new HttpError(404, 'No Account Found With This Email. Please Register First.', 'ACCOUNT_NOT_FOUND');
+  if (!user) throw new HttpError(401, 'Email Or Password Is Incorrect.', 'BAD_LOGIN');
   if (user.passwordSet === false) throw new HttpError(400, 'This Account Uses Google Sign-In. Click "Sign In With Google" Or Set A Password Using Forgot Password.', 'GOOGLE_ACCOUNT');
   if (!(await user.checkPassword(password))) {
     const d = deviceInfo(req);
     await logActivity({ action: 'login_failed', target: user, shop: user.shop, ip: d.ip, device: deviceLabel(d), note: 'Wrong password' });
-    throw new HttpError(401, 'Wrong Password. Try Again Or Use Forgot Password.', 'BAD_LOGIN');
+    throw new HttpError(401, 'Email Or Password Is Incorrect.', 'BAD_LOGIN');
   }
   if (!user.active) throw new HttpError(403, 'Account Disabled', 'DISABLED');
   if (role && user.role !== role) throw new HttpError(403, 'Not Allowed Here', 'WRONG_ROLE');
