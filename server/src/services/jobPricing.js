@@ -200,7 +200,8 @@ function priceFiles(files, pricing, services = []) {
   files.forEach((f) => {
     const o = f.options || {};
     f.pages = pagesInRange(f.totalPages, o.pageRange);
-    if (printOn && f.pages !== null && f.pages !== undefined) {
+    // 0 pages only happens for an estimated count (exact counts are refused by the routes): price at shop, never ₹0
+    if (printOn && f.pages !== null && f.pages !== undefined && f.pages > 0) {
       f.price = round2(f.pages * (o.copies || 1) * rateFor(pricing, o));
       amount += f.price;
     } else {
