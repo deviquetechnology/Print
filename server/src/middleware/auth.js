@@ -26,7 +26,17 @@ const requireAuth = asyncHandler(async (req, _res, next) => {
   const user = await User.findById(payload.sub).select('+activeSessionId');
   if (!user || !user.active) throw new HttpError(401, 'Account Not Found Or Disabled', 'UNAUTHENTICATED');
   if ((payload.tv || 0) !== (user.tokenVersion || 0)) throw new HttpError(401, 'Password Changed. Please Login Again', 'UNAUTHENTICATED');
-  if (user.role === 'shopkeeper' && (!payload.sid || payload.sid !== user.activeSessionId)) throw new HttpError(401, 'This Account Was Signed In On Another Device', 'SESSION_REPLACED');
+  if (user.role === 'shopkeeper' && (!payload.sid || payload.sid !== user.activeSessionId)) {
+    // activeSessionId set to someone else's sid = really signed in on another device.
+    // activeSessionId empty = signed out (by admin, suspend, logout) -> say the real reason.
+    if (user.activeSessionId) throw new HttpError(401, 'This Account Was Signed In On Another Device', 'SESSION_REPLACED');
+    const shop = user.shop ? await Shop.findById(user.shop).select('status suspendedReason').lean() : null;
+    if (shop && shop.status === 'suspended') {
+      const why = shop.suspendedReason ? ` Reason: ${shop.suspendedReason}` : '';
+      throw new HttpError(401, `Your Shop Is Suspended. Please Contact Support.${why}`, 'SHOP_SUSPENDED');
+    }
+    throw new HttpError(401, 'You Were Signed Out. Please Login Again', 'SESSION_REVOKED');
+  }
   // admin tokens with a session id stop working the moment that session is revoked
   if (user.role !== 'shopkeeper' && payload.sid && !(await isSessionLive(payload.sid))) throw new HttpError(401, 'This Session Was Signed Out. Please Login Again', 'SESSION_REVOKED');
   touchSession(payload.sid, clientIp(req));
